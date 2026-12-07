@@ -13,6 +13,8 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-07
+
 ### Added
 
 - 新增 `llvm23` 特性，支持 LLVM 23（含可选的 `inkwell` 互操作，转发至 `inkwell/llvm23-1-no-llvm-linking`）。
