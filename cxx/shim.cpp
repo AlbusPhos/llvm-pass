@@ -34,7 +34,7 @@ static_assert(
     "LLVM header version (LLVM_VERSION_MAJOR) does not match the enabled Cargo feature!");
 #endif
 
-// 校验 LLVM 18 ~ 22 的 PassPluginLibraryInfo 布局与 API 版本预期一致。
+// 校验 LLVM 18 ~ 23 的 PassPluginLibraryInfo 布局与 API 版本预期一致。
 #if LLVM_VERSION_MAJOR >= 22
 static_assert(LLVM_PLUGIN_API_VERSION == 2,
               "Expected LLVM_PLUGIN_API_VERSION == 2 for LLVM 22+");
@@ -69,8 +69,12 @@ static OptLevel map_opt_level(OptimizationLevel Level) {
     if (Level == OptimizationLevel::O1) return OptLevel::O1;
     if (Level == OptimizationLevel::O2) return OptLevel::O2;
     if (Level == OptimizationLevel::O3) return OptLevel::O3;
+#if LLVM_VERSION_MAJOR < 23
+    // LLVM 23 起 `OptimizationLevel` 移除 Os / Oz，改为 O2 + optsize/minsize
+    // 函数属性，扩展点回调不会再收到这两个值。
     if (Level == OptimizationLevel::Os) return OptLevel::Os;
     if (Level == OptimizationLevel::Oz) return OptLevel::Oz;
+#endif
     return OptLevel::O2;
 }
 

@@ -15,6 +15,7 @@ fn selected_llvm_version() -> u32 {
         (20, env::var_os("CARGO_FEATURE_LLVM20").is_some()),
         (21, env::var_os("CARGO_FEATURE_LLVM21").is_some()),
         (22, env::var_os("CARGO_FEATURE_LLVM22").is_some()),
+        (23, env::var_os("CARGO_FEATURE_LLVM23").is_some()),
     ];
 
     let enabled: Vec<u32> = candidates
@@ -25,7 +26,7 @@ fn selected_llvm_version() -> u32 {
     match enabled.as_slice() {
         [ver] => *ver,
         [] => panic!(
-            "未启用任何 LLVM 版本特性。请从 llvm18、llvm19、llvm20、llvm21、llvm22 中选择一个。"
+            "未启用任何 LLVM 版本特性。请从 llvm18、llvm19、llvm20、llvm21、llvm22、llvm23 中选择一个。"
         ),
         _ => {
             panic!("同时启用了多个 LLVM 版本特性 ({enabled:?})。每次构建只能启用一个 llvm* 特性。")

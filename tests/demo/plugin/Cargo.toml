@@ -7,12 +7,13 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [features]
-default = ["llvm22"]
+default = ["llvm23"]
 llvm18 = ["llvm-pass/llvm18"]
 llvm19 = ["llvm-pass/llvm19"]
 llvm20 = ["llvm-pass/llvm20"]
 llvm21 = ["llvm-pass/llvm21"]
 llvm22 = ["llvm-pass/llvm22"]
+llvm23 = ["llvm-pass/llvm23"]
 inkwell = ["llvm-pass/inkwell"]
 
 [dependencies]

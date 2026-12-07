@@ -4,7 +4,7 @@ version = "0.3.1"
 edition = "2024"
 rust-version = "1.88"
 authors = ["AlbusPhos <owo.zzz@proton.me>"]
-description = "A framework for writing LLVM pass plugins in Rust via cxx FFI (LLVM 18-22)"
+description = "A framework for writing LLVM pass plugins in Rust via cxx FFI (LLVM 18-23)"
 documentation = "https://docs.rs/llvm-pass"
 license = "MPL-2.0"
 readme = "README.md"
@@ -16,12 +16,13 @@ categories = ["compilers", "development-tools::ffi", "api-bindings"]
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["llvm22"]
+default = ["llvm23"]
 llvm18 = ["inkwell?/llvm18-1-no-llvm-linking"]
 llvm19 = ["inkwell?/llvm19-1-no-llvm-linking"]
 llvm20 = ["inkwell?/llvm20-1-no-llvm-linking"]
 llvm21 = ["inkwell?/llvm21-1-no-llvm-linking"]
 llvm22 = ["inkwell?/llvm22-1-no-llvm-linking"]
+llvm23 = ["inkwell?/llvm23-1-no-llvm-linking"]
 inkwell = ["dep:inkwell"]
 
 [dependencies]

@@ -402,9 +402,14 @@ fn basic_block_helpers_and_data_layout() {
     let branch = entry.get_terminator().expect("entry terminator");
     let split = entry.split_at(branch, "split");
     assert_eq!(block_name(split), "split");
+    // LLVM 23 将 `br` 拆分为 UncondBr / CondBr 两个 opcode。
+    #[cfg(feature = "llvm23")]
+    let expected_branch_opcode = InstructionOpcode::UncondBr;
+    #[cfg(not(feature = "llvm23"))]
+    let expected_branch_opcode = InstructionOpcode::Br;
     assert_eq!(
         entry.get_terminator().unwrap().get_opcode(),
-        InstructionOpcode::Br
+        expected_branch_opcode
     );
 
     assert_eq!(module.intptr_type(0).get_bit_width(), 32);

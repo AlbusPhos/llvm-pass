@@ -24,28 +24,32 @@ const _: () = {
         + cfg!(feature = "llvm19") as u32
         + cfg!(feature = "llvm20") as u32
         + cfg!(feature = "llvm21") as u32
-        + cfg!(feature = "llvm22") as u32;
+        + cfg!(feature = "llvm22") as u32
+        + cfg!(feature = "llvm23") as u32;
     assert!(
         count == 1,
-        "llvm_pass requires exactly one LLVM version feature (llvm18..llvm22)"
+        "llvm_pass requires exactly one LLVM version feature (llvm18..llvm23)"
     );
 };
 
-/// 当前启用的 LLVM 主版本号（18 ~ 22）。
+/// 当前启用的 LLVM 主版本号（18 ~ 23）。
 #[cfg(feature = "llvm18")]
 pub const LLVM_VERSION_MAJOR: u32 = 18;
-/// 当前启用的 LLVM 主版本号（18 ~ 22）。
+/// 当前启用的 LLVM 主版本号（18 ~ 23）。
 #[cfg(feature = "llvm19")]
 pub const LLVM_VERSION_MAJOR: u32 = 19;
-/// 当前启用的 LLVM 主版本号（18 ~ 22）。
+/// 当前启用的 LLVM 主版本号（18 ~ 23）。
 #[cfg(feature = "llvm20")]
 pub const LLVM_VERSION_MAJOR: u32 = 20;
-/// 当前启用的 LLVM 主版本号（18 ~ 22）。
+/// 当前启用的 LLVM 主版本号（18 ~ 23）。
 #[cfg(feature = "llvm21")]
 pub const LLVM_VERSION_MAJOR: u32 = 21;
-/// 当前启用的 LLVM 主版本号（18 ~ 22）。
+/// 当前启用的 LLVM 主版本号（18 ~ 23）。
 #[cfg(feature = "llvm22")]
 pub const LLVM_VERSION_MAJOR: u32 = 22;
+/// 当前启用的 LLVM 主版本号（18 ~ 23）。
+#[cfg(feature = "llvm23")]
+pub const LLVM_VERSION_MAJOR: u32 = 23;
 
 use std::any::Any;
 use std::ffi::c_char;
@@ -75,8 +79,14 @@ pub mod ffi {
         /// 激进优化（-O3）。
         O3,
         /// 面向体积优化（-Os）。
+        ///
+        /// LLVM 23 起不再作为独立优化级别传递，扩展点回调会收到 `O2`；
+        /// 该变体保留用于跨版本 API 兼容。
         Os,
         /// 面向体积的更激进优化（-Oz）。
+        ///
+        /// LLVM 23 起不再作为独立优化级别传递，扩展点回调会收到 `O2`；
+        /// 该变体保留用于跨版本 API 兼容。
         Oz,
     }
 
@@ -593,18 +603,23 @@ impl BoxedFunctionPipelineParser {
 
 /// 本框架实现的 LLVM Pass Plugin API 版本号。
 ///
-/// LLVM 18 ~ 21 为 `1`，LLVM 22 为 `2`（新增 `PreCodeGenCallback` 字段）。
-#[cfg(not(feature = "llvm22"))]
+/// LLVM 18 ~ 21 为 `1`，LLVM 22+ 为 `2`（新增 `PreCodeGenCallback` 字段）。
+#[cfg(any(
+    feature = "llvm18",
+    feature = "llvm19",
+    feature = "llvm20",
+    feature = "llvm21"
+))]
 pub const LLVM_PLUGIN_API_VERSION: u32 = 1;
 /// 本框架实现的 LLVM Pass Plugin API 版本号。
 ///
-/// LLVM 18 ~ 21 为 `1`，LLVM 22 为 `2`（新增 `PreCodeGenCallback` 字段）。
-#[cfg(feature = "llvm22")]
+/// LLVM 18 ~ 21 为 `1`，LLVM 22+ 为 `2`（新增 `PreCodeGenCallback` 字段）。
+#[cfg(any(feature = "llvm22", feature = "llvm23"))]
 pub const LLVM_PLUGIN_API_VERSION: u32 = 2;
 
 /// 与 `llvm::PassPluginLibraryInfo` 对应的 C ABI 结构体。
 ///
-/// 字段布局随 LLVM 版本变化：LLVM 18 ~ 21 为 4 个字段，LLVM 22 新增
+/// 字段布局随 LLVM 版本变化：LLVM 18 ~ 21 为 4 个字段，LLVM 22+ 新增
 /// `pre_code_gen_callback`。由 [`export_llvm_plugin!`] 填充并返回给 LLVM
 /// 插件加载器，通常不直接构造。
 #[repr(C)]
@@ -618,7 +633,7 @@ pub struct PassPluginLibraryInfo {
     /// 由 LLVM 调用的注册回调，接收 `llvm::PassBuilder` 指针。
     pub register_pass_builder_callbacks: Option<unsafe extern "C" fn(pb: *mut ffi::PassBuilder)>,
     /// 预代码生成回调地址（仅 LLVM 22+）；本框架不使用，固定为空指针。
-    #[cfg(feature = "llvm22")]
+    #[cfg(any(feature = "llvm22", feature = "llvm23"))]
     pub pre_code_gen_callback: usize,
 }
 
@@ -639,7 +654,7 @@ pub const fn __internal_build_plugin_info(
         plugin_name,
         plugin_version,
         register_pass_builder_callbacks: Some(register_cb),
-        #[cfg(feature = "llvm22")]
+        #[cfg(any(feature = "llvm22", feature = "llvm23"))]
         pre_code_gen_callback: 0,
     }
 }
@@ -669,7 +684,7 @@ where
 /// 生成 LLVM Pass 插件的 C ABI 入口 `llvmGetPassPluginInfo`。
 ///
 /// 宏会在调用处定义一个 `#[unsafe(no_mangle)] extern "C"` 函数，返回符合当前启用的
-/// LLVM 版本（18 ~ 22）`PassPluginLibraryInfo` 布局的结构体，供 `opt` /
+/// LLVM 版本（18 ~ 23）`PassPluginLibraryInfo` 布局的结构体，供 `opt` /
 /// `clang` / `rustc` 在加载插件时调用。插件工程需将 crate 类型设为 `cdylib`，
 /// 并确保 `llvm-pass` 恰好启用一个 `llvm*` 特性。
 ///

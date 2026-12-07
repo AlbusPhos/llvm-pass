@@ -48,6 +48,9 @@ jobs:
           - llvm: "22"
             rustc: "1.98.0"
             inkwell: false
+          - llvm: "23"
+            rustc: "1.100.0"
+            inkwell: false
           - llvm: "18"
             rustc: "1.79.0"
             inkwell: true
@@ -62,6 +65,9 @@ jobs:
             inkwell: true
           - llvm: "22"
             rustc: "1.98.0"
+            inkwell: true
+          - llvm: "23"
+            rustc: "1.100.0"
             inkwell: true
     steps:
       - uses: actions/checkout@v7
@@ -107,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           EXCLUDES="default"
-          for v in 18 19 20 21 22; do
+          for v in 18 19 20 21 22 23; do
             if [ "$v" != "${{ matrix.llvm }}" ]; then
               EXCLUDES="$EXCLUDES,llvm$v"
             fi
@@ -124,33 +130,33 @@ jobs:
         run: cargo test --no-default-features --features "$FEATURES" --locked
 
   msrv:
-    name: MSRV 1.88 + LLVM 22
+    name: MSRV 1.88 + LLVM 23
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install LLVM 22
+      - name: Install LLVM 23
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y wget lsb-release software-properties-common gnupg
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 22
-          sudo apt-get install -y llvm-22-dev clang-22
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 23
+          sudo apt-get install -y llvm-23-dev clang-23
 
       - name: Install Rust 1.88
         uses: dtolnay/rust-toolchain@1.88.0
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: msrv-1.88-llvm22
+          key: msrv-1.88-llvm23
 
       - name: Configure LLVM environment
         run: |
-          echo "LLVM_CONFIG_PATH=/usr/bin/llvm-config-22" >> "$GITHUB_ENV"
-          echo "LLVM_SYS_221_PREFIX=/usr/lib/llvm-22" >> "$GITHUB_ENV"
+          echo "LLVM_CONFIG_PATH=/usr/bin/llvm-config-23" >> "$GITHUB_ENV"
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
 
       - name: cargo check (MSRV)
-        run: cargo check --all-targets --no-default-features --features llvm22 --locked
+        run: cargo check --all-targets --no-default-features --features llvm23 --locked
 
   docs:
     name: docs.rs simulation (LLVM 21 + inkwell)

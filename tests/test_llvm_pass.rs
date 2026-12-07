@@ -18,6 +18,7 @@ const RUSTC_TOOLCHAINS: &[(&str, &str)] = &[
     ("20", "1.88.0"),
     ("21", "1.92"),
     ("22", "1.98.0"),
+    ("23", "1.100.0"),
 ];
 
 /// 选择并验证当前 LLVM 版本对应的 rustc 工具链。
@@ -353,7 +354,11 @@ fn test_clang_c_and_cpp_with_lto_phases() {
         stderr_cpp
     );
     // LLVM 18 / 19 的扩展点回调不携带 LTO 阶段，框架统一传 None。
-    if LLVM_VERSION_MAJOR >= 20 {
+    // LLVM 23 起 `-Os` / `-Oz` 不再映射为独立的 `OptimizationLevel`，
+    // 而是 O2 + optsize/minsize 属性，回调收到 O2。
+    if LLVM_VERSION_MAJOR >= 23 {
+        assert!(stderr_cpp.contains("[TRACE] EP::OptimizerEarly level=O2 phase=ThinLTOPreLink"));
+    } else if LLVM_VERSION_MAJOR >= 20 {
         assert!(stderr_cpp.contains("[TRACE] EP::OptimizerEarly level=Oz phase=ThinLTOPreLink"));
     } else {
         assert!(stderr_cpp.contains("[TRACE] EP::OptimizerEarly level=Oz phase=None"));

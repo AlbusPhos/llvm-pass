@@ -1,6 +1,6 @@
 # llvm-pass
 
-> A framework for writing LLVM pass plugins in Rust via cxx FFI (LLVM 18-22)
+> A framework for writing LLVM pass plugins in Rust via cxx FFI (LLVM 18-23)
 
 [![Crates.io](https://img.shields.io/crates/v/llvm-pass?logo=rust&logoColor=white)](https://crates.io/crates/llvm-pass)
 [![Docs.rs](https://img.shields.io/docsrs/llvm-pass?logo=docs.rs)](https://docs.rs/llvm-pass)
@@ -12,9 +12,9 @@
 
 ---
 
-本项目是一个面向 LLVM 18 ~ 22 的 Rust 插件开发框架。它通过 [`cxx`](https://cxx.rs/) 在 Rust 与 LLVM C++ API 之间建立一层窄桥接，使开发者可以用安全的 Rust trait 和闭包编写 Module/Function Pass，并注册到 LLVM `PassBuilder` 的各类扩展点与自定义 `-passes=` 解析流程。库同时产出 `rlib` 与 `cdylib`，既可作为依赖被插件工程引用，也可直接编译为 `opt` / `clang` / `rustc` 可加载的 Pass 插件。
+本项目是一个面向 LLVM 18 ~ 23 的 Rust 插件开发框架。它通过 [`cxx`](https://cxx.rs/) 在 Rust 与 LLVM C++ API 之间建立一层窄桥接，使开发者可以用安全的 Rust trait 和闭包编写 Module/Function Pass，并注册到 LLVM `PassBuilder` 的各类扩展点与自定义 `-passes=` 解析流程。库同时产出 `rlib` 与 `cdylib`，既可作为依赖被插件工程引用，也可直接编译为 `opt` / `clang` / `rustc` 可加载的 Pass 插件。
 
-LLVM 版本通过 Cargo 特性选择（`llvm18` ~ `llvm22`），默认启用 `llvm22`。构建脚本会自动查找对应版本的 `llvm-config-{version}`，也可通过环境变量 `LLVM_CONFIG_PATH` 显式指定。此外，可通过可选的 `inkwell` 特性将 `ModuleRef` / `FunctionRef` 无缝转换为 [`inkwell`](https://github.com/TheDan64/inkwell) 的安全 IR 视图。
+LLVM 版本通过 Cargo 特性选择（`llvm18` ~ `llvm23`），默认启用 `llvm23`。构建脚本会自动查找对应版本的 `llvm-config-{version}`，也可通过环境变量 `LLVM_CONFIG_PATH` 显式指定。此外，可通过可选的 `inkwell` 特性将 `ModuleRef` / `FunctionRef` 无缝转换为 [`inkwell`](https://github.com/TheDan64/inkwell) 的安全 IR 视图。
 
 ## 快速开始 (Quick Start)
 
@@ -22,10 +22,11 @@ LLVM 版本通过 Cargo 特性选择（`llvm18` ~ `llvm22`），默认启用 `ll
 
 ```toml
 [dependencies]
-# 默认启用 llvm22
+# 默认启用 llvm23
 llvm-pass = "0.3"
 # 或显式选择其他 LLVM 版本（必须与宿主工具链一致）
 # llvm-pass = { version = "0.3", default-features = false, features = ["llvm18"] }
+# llvm-pass = { version = "0.3", default-features = false, features = ["llvm23"] }
 # 可选：启用 inkwell 互操作层（LLVM 版本会自动匹配，并重导出 llvm_pass::inkwell 与 llvm_pass::llvm_sys）
 # llvm-pass = { version = "0.3", features = ["inkwell"] }
 # llvm-pass = { version = "0.3", default-features = false, features = ["llvm21", "inkwell"] }
@@ -102,7 +103,7 @@ fn instrument_function(func: &mut FunctionRef<'_>) -> PreservedAnalyses {
 
 ```bash
 cargo build --release
-# 以下命令中的 <ver> 必须与启用的 llvm* 特性一致（默认 22）
+# 以下命令中的 <ver> 必须与启用的 llvm* 特性一致（默认 23）
 # 通过 opt 自定义管线加载
 opt-<ver> -load-pass-plugin=./target/release/libmy_plugin.so \
   -passes='my-pass' -disable-output input.ll
@@ -250,16 +251,18 @@ fn register(pb: &mut PassBuilder) {
 | `llvm19`         | 19        | v1                          |
 | `llvm20`         | 20        | v1                          |
 | `llvm21`         | 21        | v1                          |
-| `llvm22`（默认） | 22        | v2                          |
+| `llvm22`         | 22        | v2                          |
+| `llvm23`（默认） | 23        | v2                          |
 
 - 每次构建必须且只能启用一个 `llvm*` 特性；同时启用多个或全部不启用都会得到明确的编译错误。
 - 插件工程与其依赖必须选择相同的 LLVM 版本，否则无法被宿主加载。
 - LLVM 18 / 19 的模块级扩展点回调不提供 LTO 阶段，此时 `LtoPhase` 恒为 `None`（表示信息不可用）。
+- LLVM 23 起 `OptimizationLevel` 移除了 `Os` / `Oz`：clang 的 `-Os` / `-Oz` 会以 `O2` 加 `optsize` / `minsize` 函数属性的方式传入扩展点回调，因此回调中的 `OptLevel` 不会再出现 `Os` / `Oz`。
 - 可通过 `llvm_pass::LLVM_VERSION_MAJOR` 获取当前绑定的主版本号。
 - 启用可选的 `inkwell` 特性时，所选 `llvm*` 特性会自动转发至 `inkwell`（启用对应的 `no-llvm-linking` 模式以避免符号冲突），并在根模块重导出 `llvm_pass::inkwell`；请勿在下游额外声明不同 LLVM 版本的 `inkwell` 依赖，以免 Cargo 特性合并后触发冲突。
 
 ```bash
-# 默认 LLVM 22
+# 默认 LLVM 23
 cargo build --release
 # 切换到 LLVM 18
 cargo build --release --no-default-features --features llvm18
@@ -268,7 +271,7 @@ LLVM_CONFIG_PATH=/opt/llvm-19/bin/llvm-config \
   cargo build --release --no-default-features --features llvm19
 # 启用 inkwell 时，llvm-sys 还会独立查找 LLVM。
 # 非标准安装路径建议同时设置对应的 LLVM_SYS_*_PREFIX：
-# LLVM 18 -> 181, 19 -> 191, 20 -> 201, 21 -> 211, 22 -> 221
+# LLVM 18 -> 181, 19 -> 191, 20 -> 201, 21 -> 211, 22 -> 221, 23 -> 231
 LLVM_CONFIG_PATH=/opt/llvm-19/bin/llvm-config \
 LLVM_SYS_191_PREFIX=/opt/llvm-19 \
   cargo build --release --no-default-features --features llvm19,inkwell
@@ -302,17 +305,17 @@ LLVM_SYS_191_PREFIX=/opt/llvm-19 \
 ```bash
 cargo fmt --all -- --check
 # 注意：LLVM 版本特性互斥，--all-features 会失败；请逐版本检查。
-cargo clippy --all-targets --no-default-features --features llvm22 -- -D warnings
-cargo test --no-default-features --features llvm22
+cargo clippy --all-targets --no-default-features --features llvm23 -- -D warnings
+cargo test --no-default-features --features llvm23
 # 同时验证可选的 inkwell 集成
-cargo clippy --all-targets --no-default-features --features llvm22,inkwell -- -D warnings
-cargo test --no-default-features --features llvm22,inkwell
+cargo clippy --all-targets --no-default-features --features llvm23,inkwell -- -D warnings
+cargo test --no-default-features --features llvm23,inkwell
 # 可选：用 cargo-hack 检查基础与 inkwell 特性组合（需安装 cargo-hack）
-# 使用其他 LLVM 版本时，将 llvm22 与 exclude 列表同步替换。
+# 使用其他 LLVM 版本时，将 llvm23 与 exclude 列表同步替换。
 cargo hack check --each-feature \
-  --exclude-features "default,llvm18,llvm19,llvm20,llvm21" \
-  --features llvm22 --all-targets
-# 安装了其他 LLVM 版本时，替换为 llvm18 / llvm19 / llvm20 / llvm21
+  --exclude-features "default,llvm18,llvm19,llvm20,llvm21,llvm22" \
+  --features llvm23 --all-targets
+# 安装了其他 LLVM 版本时，替换为 llvm18 / llvm19 / llvm20 / llvm21 / llvm22
 ```
 
 ## 变更日志 (Changelog)

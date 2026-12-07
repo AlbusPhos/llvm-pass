@@ -13,8 +13,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增 `llvm23` 特性，支持 LLVM 23（含可选的 `inkwell` 互操作，转发至 `inkwell/llvm23-1-no-llvm-linking`）。
+- CI 矩阵新增 LLVM 23 基础特性与 `inkwell` 组合。
+
 ### Changed
 
+- 默认 LLVM 特性由 `llvm22` 切换为 `llvm23`；发布工作流与 MSRV 检查同步改为 LLVM 23。
+- 适配 LLVM 23 的 Pass 插件 API（`LLVM_PLUGIN_API_VERSION` 保持为 v2）。
+- 适配 LLVM 23 移除 `OptimizationLevel::Os` / `Oz`：`-Os` / `-Oz` 现在以 `O2` + `optsize` / `minsize` 属性传入扩展点回调；`OptLevel::Os` / `Oz` 变体保留以兼容旧版本。
+- 适配 LLVM 23 将 `br` opcode 拆分为 `UncondBr` / `CondBr`（`inkwell` 测试按版本选择断言目标）。
 - 补齐 crates.io 元数据：新增 `documentation`、`keywords`、`categories`、发布包 `exclude` 与 docs.rs `rustdoc-args`。
 - README 增加 Crates.io、Docs.rs、Downloads 徽章，并将 MSRV / Type / License 徽章链接改为绝对地址。
 
