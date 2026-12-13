@@ -13,6 +13,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - 新增 `LLVM_VERSION`、`LLVM_VERSION_MINOR`、`LLVM_VERSION_PATCH` 常量（构建期由 `llvm-config --version` 注入完整版本三元组）；`export_llvm_plugin!` 生成的入口在加载时通过 `LLVMGetVersion` 校验宿主 LLVM 版本：主版本不一致终止并打印双方版本，次版本不一致打印警告。
