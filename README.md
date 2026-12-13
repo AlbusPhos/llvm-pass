@@ -297,7 +297,7 @@ LLVM_SYS_191_PREFIX=/opt/llvm-19 \
   cargo build --release --no-default-features --features llvm19,inkwell
 ```
 
-Windows：官方安装器版 LLVM **不包含** `llvm-config.exe`（只有 `clang+llvm-*-x86_64-pc-windows-msvc.tar.xz` 归档版包含），请改用归档版、vcpkg 或 MSYS2 的 LLVM，并通过 `LLVM_CONFIG_PATH` 显式指向其 `llvm-config.exe`（或仅设置 `LLVM_SYS_<后缀>_PREFIX`，构建脚本会自动在该前缀的 `bin` 目录下查找）。MSVC 目标下构建脚本使用 `/I` 形式包含 LLVM 头文件，不再需要 `-isystem` 改写或编译器包装器 workaround。注意，Windows 下插件仍存在宿主符号绑定方面的限制（无法像 Linux/macOS 那样以未解析符号链接成插件、借用宿主进程的 LLVM 符号），宿主加载型插件在 Windows 上的支持仍在评估中（详见仓库 `TODO.md` D2），现阶段 Windows 主要面向构建验证以及静态链接内嵌场景。
+Windows：官方安装器版 LLVM **不包含** `llvm-config.exe`（只有 `clang+llvm-*-x86_64-pc-windows-msvc.tar.xz` 归档版包含），请改用归档版、vcpkg 或 MSYS2 的 LLVM，并通过 `LLVM_CONFIG_PATH` 显式指向其 `llvm-config.exe`（或仅设置 `LLVM_SYS_<后缀>_PREFIX`，构建脚本会自动在该前缀的 `bin` 目录下查找）。MSVC 目标下构建脚本使用 `/I` 形式包含 LLVM 头文件，不再需要 `-isystem` 改写或编译器包装器 workaround。注意，Windows 下插件仍存在宿主符号绑定方面的限制：DLL 的未解析符号必须在链接期由导入库满足，无法像 Linux/macOS 那样借用宿主进程的符号。官方 MSVC 归档只提供 LLVM-C 的共享库与导入库，没有 C++ 组件级 DLL，宿主加载型插件在官方归档上不可行（已核查，见仓库 `TODO.md` D2/PR5 的结论）；现阶段 Windows 的可行形态是链接模式（`llvmXX-link`）静态链入 LLVM——该形态已在 CI 中以 LLVM 21 + 官方归档验证（测试二进制与 demo 插件均可链接成功），其代价是与宿主进程中的另一 LLVM 实例并存时的双实例风险（见上方链接模式说明）。另注意 LLVM 23.1.7 官方归档的 `llvm-config --system-libs` 输出烘焙了构建机的绝对路径（`S:/llvm/.../zstd_static.lib`）及 `zs.lib`、`xml2s.lib` 短名，当前 llvm-sys（231.x）会因此发出畸形的链接参数并在编译期报错，Windows + LLVM 23 链接模式在上游修复打包前不可用，请使用 LLVM 21 归档。
 
 ## API 预览 (API Overview)
 

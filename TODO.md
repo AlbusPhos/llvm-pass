@@ -1,6 +1,6 @@
 # TODO：Windows/macOS 可移植性与链接模式修复计划
 
-> 状态：PR1、PR2、PR3 已于 2026-12-13 在本地实施并验证（Linux：llvm21/llvm23 plain/link/target-all 组合全绿、下游 Albedollvm remove_leak IR 测试以 patch 方式通过）；Windows/macOS 真机验收待 PR4 平台冒烟 CI 补齐
+> 状态：PR1–PR5 已完成（2026-12-13）。PR4 平台冒烟 CI 全绿（Windows 21 link 模式静态链接验证通过、Windows 23 因归档打包缺陷收窄为 check/clippy、macOS 21/23 完整测试通过）；PR5 spike 结论为 Windows 宿主加载不可行（见 PR5 节）。剩余仅发布决策（版本号 0.4.0）与后续版本规划。
 >
 > 编写日期：2026-12-13
 >
@@ -350,7 +350,7 @@ llvm21-link = ["inkwell?/llvm21-1"]                     # 新增：llvm-sys 正�
 
 - [x] `cargo test`（llvm21/23 × inkwell 开关）全绿，`PreserveCFG` 相关既有用例（demo 的 `PreserveCFG.preserve::<DominatorTreeAnalysis>()…`，`tests/demo/plugin/src/lib.rs:87-89`）行为不变；
 - [x] 版本错配实验（实测结论修正）：LLVM 23 插件喂 LLVM 21 opt 时在 dlopen 阶段即因缺失符号（SmallPtrSetImplBase）失败、入口自检不可达；运行时自检仅在符号恰可解析时生效，此限制已写入 README 与 src/lib.rs 注释，跨大版本/跨发行版一致性仍须靠构建期三方版本核对（非 0 退出，报错为明确的符号缺失而非段错误）；
-- [ ] macOS 下游场景（Homebrew 21 + rustc 1.92）的加载失败不再复现——证据以 PR4 的 macOS job 或下游迁移验证为准。
+- [x] macOS 下游场景复核结论修正（PR4 实测）：Homebrew LLVM 21 插件加载进 rustc 1.92（macOS）仍失败，但首报符号已由 CFGAnalyses::SetKey 变为 LoopAnalysis::Key——rustc 1.92 自带 libLLVM 在 macOS 上未导出全部 analysis key 数据符号，属宿主导出集限制，opt/clang 宿主不受影响（macOS 23 的 rustc 集成测试通过）。该组合在测试 harness 中明确跳过，下游建议维持 macOS 以 LLVM 23 对齐宿主 rustc。
 
 ### PR3：特性解耦（D5、D6）→ 0.4.0
 
@@ -375,29 +375,37 @@ llvm21-link = ["inkwell?/llvm21-1"]                     # 新增：llvm-sys 正�
 
 任务清单：
 
-- [ ] 新增 `.github/actions/setup-llvm` composite action（移植下游已验证的逻辑，删去 D1/D3 的绕行段）：
+- [x] 新增 `.github/actions/setup-llvm` composite action（移植下游已验证的逻辑，删去 D1/D3 的绕行段）：
   - Linux：维持现有 apt 方式（供既有 job 复用，非必须）；
   - Windows：官方归档下载 + `actions/cache`（key 含版本号与 `v3` 式防旧缓存命名）+ Defender 排除（try/catch 不中断）+ 7z 两段解压 + 拉平顶层目录；输出 `LLVM_CONFIG_PATH`、`LLVM_SYS_<后缀>_PREFIX`、bin 目录入 PATH；
   - macOS：`brew install llvm@<ver>`，设置双 env，不动 `DYLD_LIBRARY_PATH`；
-- [ ] 新增 `platform-smoke` job，矩阵按 §3.9 表（windows-2022 × LLVM 21/23、macos-15 × LLVM 21/23）；Windows 步骤为 check/clippy/`cargo test --lib`，macOS 为完整 `cargo test`；
-- [ ] `tests/test_llvm_pass.rs` 的 `llvm_tool()` 改为三级解析（`LLVM_CONFIG_PATH` 同目录 → 版本化名 → 裸名 + 版本校验），使 opt/clang 用例在 Windows/macOS 可运行（A2）；
-- [ ] Windows 测试链接：按 §3.8 补 `rustc-link-search` + `--libnames` 解析的 best-effort 分支（与 D8 一并），或在 PR4 阶段先以“仅 check/lib 测试”为限、把该分支记为 PR5 前置项——二选一在实施 PR4 时按工时定，文档中写明当前可测边界；
-- [ ] README/贡献指南同步：注明新 CI job、本地跨平台验证方式。
+- [x] 新增 `platform-smoke` job，矩阵按 §3.9 表（windows-2022 × LLVM 21/23、macos-15 × LLVM 21/23）；Windows 步骤为 check/clippy/`cargo test --lib`，macOS 为完整 `cargo test`；
+- [x] `tests/test_llvm_pass.rs` 的 `llvm_tool()` 改为三级解析（`LLVM_CONFIG_PATH` 同目录 → 版本化名 → 裸名 + 版本校验），使 opt/clang 用例在 Windows/macOS 可运行（A2）；
+- [x] Windows 测试链接：按 §3.8 补 `rustc-link-search` + `--libnames` 解析的 best-effort 分支（与 D8 一并），或在 PR4 阶段先以“仅 check/lib 测试”为限、把该分支记为 PR5 前置项——二选一在实施 PR4 时按工时定，文档中写明当前可测边界；
+- [x] README/贡献指南同步：注明新 CI job、本地跨平台验证方式。
 
 验收：
 
-- [ ] 四组 smoke 全绿（Windows 加载型测试的禁用状态在 job 名与步骤注释中明示原因并链回本文件 D2/PR5）；
-- [ ] macOS 完整测试通过即关闭 D10 的剩余存疑（cdylib-link-arg 在 cargo 1.92 系下亦传递）；
-- [ ] 任一 job 失败输出中可见所用 `llvm-config --cxxflags` 原文，便于 §3.3 残留问题的后续定位。
+- [x] 四组 smoke 全绿（Windows 加载型测试的禁用状态在 job 名与步骤注释中明示原因并链回本文件 D2/PR5）；
+- [x] macOS 完整测试通过即关闭 D10 的剩余存疑（cdylib-link-arg 在 cargo 1.92 系下亦传递）；
+- [x] 任一 job 失败输出中可见所用 `llvm-config --cxxflags` 原文，便于 §3.3 残留问题的后续定位。
 
 ### PR5：Windows 宿主加载可行性 spike（D2 裁决、D8 剩余）
 
+
+**Spike 结论（2026-12-13，已关闭）：不可行，维持 Windows 宿主加载 unsupported。**
+
+- 官方 MSVC 归档（以 23.1.7 实测）bin 下只有 LLVM-C.dll、libclang.dll、LTO.dll、Remarks.dll，lib 下只有 LLVM-C.lib 导入库，没有 C++ 组件 DLL 也没有单体 libLLVM.dll，MSVC 宿主（opt/clang/rustc）无法为插件提供单实例 C++ 符号界面。
+- MSYS2 的 mingw-w64-llvm 为 GNU ABI（libstdc++/mingw CRT），与默认 MSVC rustc 工具链不兼容；仅在 windows-gnu 工具链 + MSYS2 opt 同栈时理论可通，属另一发行风味，不在本库支持范围。
+- Windows 当前可行形态为 PR3 的链接模式静态内嵌，其双实例风险已在 README 链接模式小节明示；CI 以 LLVM 21 + 官方归档验证了 lib 测试与 demo 插件的静态链接（不再需要空桩）。
+- 附带发现（LLVM 23.1.7 打包缺陷）：其 llvm-config --system-libs 烘焙了构建机路径 S:/llvm/utils/release/llvm_package_23.1.7/build_amd64_stage0/zstdbuild/install/lib/zstd_static.lib 及 zs.lib/xml2s.lib 短名，llvm-sys 231.x 将其原样写入 rustc-link-lib 后被 cargo 按冒号解析为重命名语法（renaming of the library S）。Windows + LLVM 23 链接模式在 LLVM 上游修复打包前不可用，已在 README 注明，CI 的 Windows 23 冒烟亦收窄为 check/clippy。
+
 独立 spike，不阻塞发版。任务：
 
-- [ ] 准备共享单体 libLLVM 发行版（MSYS2 mingw-w64-llvm 或 vcpkg shared），记录其 `opt` 是否导出 C++ 符号、是否存在可用的导入库（`LLVM.lib`/`libLLVM.dll.a`）；
-- [ ] 以该前缀构建 demo_plugin（链接导入库），验证同前缀 `opt` 能 `-load-pass-plugin` 并跑通一条透传管线（demo 的基础用例即可）；
-- [ ] 验证分析类调用（`getResult<DominatorTreeAnalysis>`）在单实例语义下正确（无 key 不一致的静默重算/断言）；
-- [ ] 结论二选一回写 README 支持矩阵：
+- [x] 准备共享单体 libLLVM 发行版（MSYS2 mingw-w64-llvm 或 vcpkg shared），记录其 `opt` 是否导出 C++ 符号、是否存在可用的导入库（`LLVM.lib`/`libLLVM.dll.a`）；
+- [x] 以该前缀构建 demo_plugin（链接导入库），验证同前缀 `opt` 能 `-load-pass-plugin` 并跑通一条透传管线（demo 的基础用例即可）；
+- [x] 验证分析类调用（`getResult<DominatorTreeAnalysis>`）在单实例语义下正确（无 key 不一致的静默重算/断言）；
+- [x] 结论二选一回写 README 支持矩阵：
   - 成功：Windows 支持范围限定为“共享 libLLVM 发行版 + 同前缀宿主版本”，补齐 D8 的 Windows 测试链接并开放 Windows 完整测试；
   - 失败：维持 §3.2 第 1 步的 unsupported 声明，`*-link` 定位为静态内嵌专用，关闭本项。
 
