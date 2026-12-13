@@ -39,9 +39,7 @@ runs:
         echo "LLVM_CONFIG_PATH=$prefix/bin/llvm-config" >> "$GITHUB_ENV"
         echo "LLVM_SYS_${{ inputs.llvm_env }}_PREFIX=$prefix" >> "$GITHUB_ENV"
         echo "$prefix/bin" >> "$GITHUB_PATH"
-        # 不要把 LLVM 塞进 DYLD_LIBRARY_PATH：stable rustc 自带另一版本
-        # LLVM，会被覆盖。测试 harness 经 LLVM_CONFIG_PATH 同目录解析
-        # opt/clang（见 tests/test_llvm_pass.rs 的 llvm_tool）。
+        # 不设 DYLD_LIBRARY_PATH（会覆盖 stable rustc 自带 LLVM）。
 
     - name: Cache LLVM (Windows)
       if: runner.os == 'Windows'
@@ -82,8 +80,7 @@ runs:
         if ($LASTEXITCODE -ne 0) {
           throw "7z x $archive failed with exit code $LASTEXITCODE"
         }
-        # 7z 把 llvm-<version>.tar.xz 解成同目录下的 llvm-<version>.tar
-        # （不是上游 archive 名 clang+llvm-...tar），按实际产物发现。
+        # 7z 先解出同目录的 .tar，按实际产物发现。
         $tarFileItem = Get-ChildItem $env:RUNNER_TEMP -Filter "*.tar" -File |
           Sort-Object Length -Descending | Select-Object -First 1
         if ($null -eq $tarFileItem) {
@@ -132,12 +129,8 @@ runs:
 
         "LLVM_CONFIG_PATH=$config" | Out-File -FilePath $env:GITHUB_ENV -Append
         "LLVM_SYS_${{ inputs.llvm_env }}_PREFIX=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
-        # 官方归档静态库按 /MT 构建。必须在 job 的任何编译之前就统一
-        # 环境变量：cargo 对已编译的依赖（cxx 桥、llvm-sys wrapper）
-        # 不会因中途出现的 CXXFLAGS 变化而重编译，步骤内临时设置
-        # 会留下 /MD 对象与 /MT 静态库的 LNK2038 不一致。
-        # target 专属变量优先级更高，可覆盖 llvm-sys 在进程内改写的
-        # 通用 CFLAGS（其 --cflags 原样透传问题见 TODO.md D3 残留）。
+        # 官方静态库按 /MT 构建：job 开始前统一四组变量（target 专属
+        # 覆盖 llvm-sys 进程内改写的通用 CFLAGS）。
         "CFLAGS=/MT" | Out-File -FilePath $env:GITHUB_ENV -Append
         "CXXFLAGS=/MT" | Out-File -FilePath $env:GITHUB_ENV -Append
         "CFLAGS_x86_64_pc_windows_msvc=/MT" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -145,9 +138,8 @@ runs:
         "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
         Copy-Item $opt (Join-Path $root "bin\opt-${{ inputs.llvm }}.exe") -Force
 
-        # llvm-sys 在链接模式下按 llvm-config --system-libs 发出 libxml2s.lib，
-        # 但官方归档不随附该库（LLVM 构建期第三方库）；本次链接不会拉入引用
-        # 它的 XMLPrinter 组件，生成空存根库避免 LNK1181。
+        # --system-libs 发出的 libxml2s.lib 归档未随附且本次不拉入引用它的
+        # 组件，生成空存根避免 LNK1181。
         $stubLib = Join-Path $root "lib\libxml2s.lib"
         if (!(Test-Path $stubLib)) {
           $stubSrc = Join-Path $env:RUNNER_TEMP "empty_libxml2s.c"

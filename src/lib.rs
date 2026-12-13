@@ -58,10 +58,8 @@ pub const LLVM_VERSION_MAJOR: u32 = 22;
 #[cfg(any(feature = "llvm23", feature = "llvm23-link"))]
 pub const LLVM_VERSION_MAJOR: u32 = 23;
 
-/// 构建期 `llvm-config --version` 报告的完整 LLVM 版本字符串（如 `"23.1.6"`）。
-///
-/// 由 `build.rs` 解析后经 `cargo:rustc-env` 注入；无法解析时为空字符串，
-/// 对应 [`LLVM_VERSION_MINOR`] / [`LLVM_VERSION_PATCH`] 为 0。
+/// 构建期 llvm-config 报告的完整版本（如 "23.1.6"），由 build.rs 注入；
+/// 无法解析时为空，对应 MINOR/PATCH 为 0。
 pub const LLVM_VERSION: &str = match option_env!("LLVM_PASS_LLVM_VERSION") {
     Some(version) => version,
     None => "",
@@ -724,13 +722,8 @@ pub const fn __internal_build_plugin_info(
     }
 }
 
-/// 加载期校验宿主 LLVM 版本与插件编译版本是否一致。
-///
-/// 由 [`export_llvm_plugin!`] 生成的 `llvmGetPassPluginInfo` 入口在返回
-/// 信息前调用：主版本不一致属于 ABI 不兼容，直接终止并打印双方版本；
-/// 次版本不一致仅打印警告（插件与宿主须同点版本、同发行版构建，见
-/// README）。该校验不能替代构建期对齐——若宿主导出集缺失插件引用的
-/// 数据符号，加载仍会在本函数执行前失败。
+/// 加载期校验宿主版本：主版本不符终止并打印双方版本，次版本不符警告。
+/// 宿主缺符号时加载先于本校验失败，不能替代构建期对齐。
 #[doc(hidden)]
 pub fn __internal_check_llvm_version() {
     let packed = ffi::llvm_pass_runtime_llvm_version();

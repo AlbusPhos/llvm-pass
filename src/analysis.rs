@@ -48,9 +48,8 @@ impl PreservedAnalyses {
     /// 保留全部分析（Pass 未修改 IR）。
     pub const All: Self = Self(pa_mask::ALL);
 
-    /// 仅保留控制流图相关分析（`DominatorTree`、`PostDominatorTree`、`LoopInfo` 三项；
-    /// 实现上逐个 preserve 这三项，而非引用 `CFGAnalyses::SetKey` —— 该数据符号
-    /// 在部分宿主的导出集中不可见，详见 TODO.md D7）。
+    /// 仅保留 `DominatorTree`、`PostDominatorTree`、`LoopInfo` 三项
+    ///（逐个 preserve；不引用部分宿主未导出的 `CFGAnalyses::SetKey`）。
     pub const PreserveCFG: Self = Self(pa_mask::CFG);
 
     /// 不保留任何分析（Pass 可能任意修改 IR）。

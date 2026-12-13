@@ -2,9 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! 覆盖 build_support.rs 的纯函数（版本号解析与 --cxxflags 清洗）。
-//! 这些函数同时被 build.rs 以 #[path] 引入，Cargo 不运行 build
-//! script 内的单测，故测试放在此处执行（见 TODO.md PR1）。
+//! 覆盖 build_support.rs 纯函数（build.rs 与本测试共享同一模块）。
 
 #[path = "../build_support.rs"]
 mod build_support;

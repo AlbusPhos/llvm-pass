@@ -32,8 +32,7 @@ struct BoxedFunctionEpCallback;
 struct BoxedModulePipelineParser;
 struct BoxedFunctionPipelineParser;
 
-// === 宿主 LLVM 版本查询（插件加载期自检） ===
-// 返回宿主内建 LLVM 的版本三元组，打包为 (major << 32) | (minor << 16) | patch。
+// === 宿主 LLVM 版本查询（插件加载期自检，打包格式见 .cpp） ===
 uint64_t llvm_pass_runtime_llvm_version();
 
 // === PassManager 操作接口 ===

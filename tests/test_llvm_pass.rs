@@ -74,8 +74,7 @@ fn resolve_rustc_toolchain() -> Option<String> {
     Some(toolchain)
 }
 
-/// build.rs 注入的完整版本常量须与所选主版本特性一致（防止注入缺失时
-/// 静默拿空字符串）。精确的 minor/patch 随发行版而变，只校验自洽性。
+/// LLVM_VERSION 常量须与主版本及 MINOR/PATCH 自洽（防注入失效）。
 #[test]
 fn test_llvm_version_constants_consistent() {
     assert_eq!(
@@ -191,9 +190,7 @@ fn get_plugin_dylib() -> &'static Path {
 
 static TOOL_CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
-/// 校验候选工具可执行且其 `--version` 输出主版本与当前绑定一致。
-/// opt 输出含 `LLVM version 21.…`、clang/clang++ 含 `clang version 21.…`，
-/// 两者均匹配子串 `version <major>.`。
+/// 工具可执行且 --version 主版本匹配（opt/clang 输出均含 version <major>.）。
 fn tool_matches_major(tool: &Path) -> bool {
     let Ok(output) = Command::new(tool).arg("--version").output() else {
         return false;
@@ -205,13 +202,8 @@ fn tool_matches_major(tool: &Path) -> bool {
     text.contains(&format!("version {LLVM_VERSION_MAJOR}."))
 }
 
-/// 解析 LLVM 工具（opt/clang/clang++）路径（TODO.md A2）：
-/// ① `LLVM_CONFIG_PATH` 同目录下的 `<tool>[.exe]`（Homebrew/Windows
-/// 归档只有无版本后缀的名字）；
-/// ② PATH 中的 `<tool>-<major>[.exe]`（Debian apt 布局）；
-/// ③ PATH 中的 `<tool>[.exe]`；
-/// 每级都校验 `--version` 主版本，避免误用另一 LLVM 版本的工具。
-/// 全部不匹配时回退到版本化名称，让后续命令以带名字的报错失败。
+/// 解析 LLVM 工具路径：llvm-config 同目录 → 版本化名 → 裸名，
+/// 逐级校验主版本；全不匹配时回退版本化名让后续报错带名。
 fn llvm_tool(base_tool: &str) -> PathBuf {
     let mut cache = TOOL_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -433,11 +425,8 @@ fn test_clang_c_and_cpp_with_lto_phases() {
 
 #[test]
 fn test_rustc_llvm_plugin_integration() {
-    // macOS + rustc 1.92（LLVM 21）宿主的 libLLVM 未导出分析类的
-    // AnalysisKey 数据符号（例如 LoopAnalysis::Key），插件会在 dlopen
-    // 阶段以 symbol not found 失败——这是宿主导出集限制（见 TODO.md
-    // D7 的复核结论），与插件构建方式无关；opt/clang 宿主不受影响。
-    // 该组合直接跳过（与下游 Albedollvm macOS 改用 LLVM 23 的处理一致）。
+    // macOS + rustc 1.92 的 libLLVM 未导出 analysis key 数据符号
+    //（如 LoopAnalysis::Key），属宿主限制（opt/clang 不受影响），跳过。
     if cfg!(target_os = "macos") && LLVM_VERSION_MAJOR == 21 {
         eprintln!(
             "Skipping rustc integration test on macOS/LLVM 21: \

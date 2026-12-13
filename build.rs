@@ -11,12 +11,8 @@ mod build_support;
 
 use build_support::{parse_major_version, parse_version, sanitize_cxxflags};
 
-/// 读取 Cargo 传入的 LLVM 版本选择器（每个大版本有宿主模式 `llvmXX` 与
-/// 链接模式 `llvmXX-link` 两种），并校验恰好启用一个。
-///
-/// Cargo feature 只能累加、无法表达互斥：例如同时启用 `llvm21` 与
-/// `llvm21-link` 会让 llvm-sys 同时收到 `no-llvm-linking` 与正常链接
-/// 转发，前者静默优先、行为与预期相反。故必须在此统一计数拦截。
+/// 校验恰好启用一个版本选择器（宿主/链接模式同大版本不可同启：
+/// 双启时 llvm-sys 的 no-llvm-linking 静默优先）。
 fn selected_llvm_version() -> u32 {
     let candidates = [
         (18, "llvm18", env::var_os("CARGO_FEATURE_LLVM18").is_some()),
@@ -96,12 +92,8 @@ fn llvm_config_full_version(bin: &PathBuf) -> Option<(u32, u32, u32)> {
     parse_version(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// 查找与目标主版本匹配的 `llvm-config` 可执行文件。
-///
-/// 依次尝试：`LLVM_CONFIG_PATH`（版本不符直接报错，不降级）、
-/// `LLVM_SYS_<major*10+1>_PREFIX` 前缀（与 llvm-sys 共用同一前缀，避免
-/// 两边找到不同安装）、PATH 中的版本化与裸名（含 `.exe` 后缀）、平台
-/// 默认路径（Windows 的 `%ProgramFiles%\LLVM\bin` 等）。
+/// 查找匹配主版本的 llvm-config：`LLVM_CONFIG_PATH`（不符即报错）→
+/// `LLVM_SYS_<后缀>_PREFIX/bin` → PATH → 平台默认路径。
 fn find_llvm_config(major_ver: u32) -> PathBuf {
     let llvm_sys_env = format!("LLVM_SYS_{}_PREFIX", major_ver * 10 + 1);
     println!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH");
@@ -222,9 +214,8 @@ fn main() {
     println!("cargo:rerun-if-changed=cxx/shim.cpp");
     println!("cargo:rerun-if-changed=cxx/shim.h");
 
-    // 插件 cdylib 在宿主加载时的未解析符号处理：Windows 无等价机制，
-    // 只能依赖链接期满足（见 TODO.md D2），此处不发任何参数。
-    // 目标平台经 CARGO_CFG_TARGET_OS 读取，保证交叉编译同样正确。
+    // Windows 无未解析符号机制，只能链接期满足，此处不发参数。
+    // 目标平台读 CARGO_CFG_TARGET_OS，保证交叉编译正确。
     match target_os().as_str() {
         "macos" => {
             println!("cargo:rustc-cdylib-link-arg=-Wl,-undefined,dynamic_lookup")
@@ -284,10 +275,8 @@ fn main() {
 
     let is_msvc = is_msvc_target();
 
-    // 显式使用 `--includedir`（整段单值，含空格路径安全），覆盖不同
-    // 发行版/Homebrew 的头文件布局差异。MSVC 目标用 `include()`
-    // （输出 `/I`，cc 无 system-include API 而 `-isystem` 会被拒绝）；
-    // 其余平台保留 `-isystem`，抑制 LLVM 头文件警告。
+    // include 仅由 --includedir 单值提供（空格安全）；MSVC 用
+    // include() 输出 /I，其余平台保留 -isystem 抑制头文件警告。
     if !includedir.is_empty() {
         if is_msvc {
             builder.include(&includedir);
@@ -296,8 +285,7 @@ fn main() {
         }
     }
 
-    // `--cxxflags` 中 include token 已由上一步单源提供，此处只透传
-    // 其余标志；MSVC 目标下同时过滤掉运行时库标志（见 sanitize_cxxflags）。
+    // include token 已单源提供，此处透传清洗后的其余标志。
     for flag in sanitize_cxxflags(&cflags, is_msvc) {
         builder.flag(flag);
     }

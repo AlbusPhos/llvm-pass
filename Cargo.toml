@@ -26,10 +26,8 @@ llvm20 = ["inkwell?/llvm20-1-no-llvm-linking"]
 llvm21 = ["inkwell?/llvm21-1-no-llvm-linking"]
 llvm22 = ["inkwell?/llvm22-1-no-llvm-linking"]
 llvm23 = ["inkwell?/llvm23-1-no-llvm-linking"]
-# 链接模式：启用 inkwell 时以普通 llvmXX-1 转发，llvm-sys 正常链接 LLVM
-# 库（默认偏好静态）。适用于 Windows 等无宿主符号绑定机制的平台，以及
-# 将 LLVM 静态内嵌进同一二进制的场景；注意与宿主进程中的另一 LLVM
-# 实例并存时存在双实例风险（见 README 链接模式说明）。
+# 链接模式：启用 inkwell 时普通链接 LLVM（默认偏好静态），用于
+# Windows 与静态内嵌场景；双实例风险见 README 链接模式说明。
 llvm18-link = ["inkwell?/llvm18-1"]
 llvm19-link = ["inkwell?/llvm19-1"]
 llvm20-link = ["inkwell?/llvm20-1"]
@@ -37,16 +35,14 @@ llvm21-link = ["inkwell?/llvm21-1"]
 llvm22-link = ["inkwell?/llvm22-1"]
 llvm23-link = ["inkwell?/llvm23-1"]
 inkwell = ["dep:inkwell"]
-# 启用 inkwell 的全部 target init API（LLVMInitialize*），隐含 inkwell。
-# 默认不开：官方部分发行版（如 Windows MSVC 归档）未构建全部 target，
-# 无条件启用会因缺失符号而链接失败（见 TODO.md D5）。
+# 启用 inkwell 全部 target init API（隐含 inkwell）；默认不开，
+# 部分发行版未构建全部 target，无条件启用会链接失败。
 inkwell-target-all = ["inkwell", "inkwell/target-all"]
 
 [dependencies]
 cxx = "1.0"
-# no-libffi-linking 刻意保留：inkwell 在非 Windows 且未启用该 feature
-# 时会链接 dylib=ffi，缺少 libffi 开发包的 Linux/macOS 机器将构建失败。
-# 需要 libffi 的 JIT 场景请由最终 crate 自行 rustc-link-lib。
+# no-libffi-linking 刻意保留：去掉会让无 libffi 开发包的
+# Linux/macOS 构建失败；需要时由最终 crate 自行链接 ffi。
 inkwell = { version = "0.11.0", optional = true, default-features = false, features = ["no-libffi-linking"] }
 
 [build-dependencies]

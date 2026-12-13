@@ -2,15 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! build.rs 与集成测试共享的纯函数：版本号解析与 `--cxxflags` 清洗。
-//!
-//! Cargo 当前不运行 build script 内的 `#[cfg(test)]` 单测，因此把
-//! 无副作用的解析逻辑抽到本模块：`build.rs` 通过 `#[path]` 引入，
-//! `tests/test_build_support.rs` 以同样方式引入并覆盖测试。
-//! 本模块禁止依赖 `cxx_build`/`cc` 等构建期 crate，保持两处可复用。
+//! build.rs 与集成测试共享的纯函数：版本解析与 --cxxflags 清洗。
+//! Cargo 不运行 build script 单测，故测试经 tests/test_build_support.rs。
 
-/// 解析版本号字符串中的单个点分段：取开头的连续数字，容忍其后的后缀
-/// （例如 `8-rust-1.92.0` 的 `21.1.8-rust-1.92.0` 中 patch 段的尾巴）。
+/// 取点分段开头的连续数字，容忍其后后缀（如 8-rust-1.92.0 的 8）。
 pub fn parse_version_component_prefix(segment: &str) -> Option<u32> {
     let digits: String = segment.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() {
@@ -20,8 +15,7 @@ pub fn parse_version_component_prefix(segment: &str) -> Option<u32> {
     }
 }
 
-/// 解析 `llvm-config --version` 输出的完整三元组版本号，兼容 `18.1.8` 与
-/// `LLVM version 18.1.8` 两种形式；缺失的 minor/patch 按 0 补齐。
+/// 解析完整版本三元组，兼容 LLVM version 前缀，缺失段补 0。
 pub fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
     let version = version.trim();
     let version = version.strip_prefix("LLVM version ").unwrap_or(version);
@@ -53,13 +47,8 @@ pub fn parse_major_version(version: &str) -> Option<u32> {
     parse_version(version).map(|(major, _, _)| major)
 }
 
-/// 按空白切分命令行字符串，尊重单/双引号：
-/// - 引号内的空白不切分，引号本身不保留在结果中；
-/// - 双引号内反斜杠仅在跟随 `"` 或 `\` 时转义，其余反斜杠作字面量
-///   （保全 `C:\Program Files\...` 这类 Windows 路径）；
-/// - 引号外反斜杠仅在跟随空白或引号时转义，否则作字面量。
-///
-/// 未闭合引号按已读内容成词（best-effort，llvm-config 输出损坏时）。
+/// 尊重单/双引号分词；双引号内反斜杠仅转义引号与反斜杠，
+/// 外层仅转义空白与引号，其余作字面量（保全 Windows 路径）。
 pub fn split_shell_words(input: &str) -> Vec<String> {
     #[derive(PartialEq)]
     enum State {
@@ -127,8 +116,7 @@ pub fn split_shell_words(input: &str) -> Vec<String> {
     words
 }
 
-/// 是否为粘连形态的 include 路径 token（如 `-I/path`、`/I/path`、`-isystem/path`）。
-/// 分离形态（token 本身恰为 `-I`/`-isystem`/`/I`）由调用方连同下一 token 一并跳过。
+/// 粘连形态 include token（如 -I/path）；分离形态连同下一 token 跳过。
 pub fn is_attached_include_token(token: &str) -> bool {
     let rest = token
         .strip_prefix("-isystem")
@@ -137,8 +125,7 @@ pub fn is_attached_include_token(token: &str) -> bool {
     matches!(rest, Some(rest) if !rest.is_empty())
 }
 
-/// 是否为 MSVC 运行时库选择标志（`-MD`/`/MDd` 等，大小写不敏感）。
-/// 仅应在 MSVC 目标下过滤：GNU 工具链的 `-MD` 是依赖生成开关，语义完全不同。
+/// MSVC 运行时标志（-MD/-MT 家族）；仅 MSVC 目标过滤（GNU 的 -MD 语义不同）。
 pub fn is_msvc_runtime_flag(token: &str) -> bool {
     let Some(body) = token.strip_prefix('-').or_else(|| token.strip_prefix('/')) else {
         return false;
@@ -148,10 +135,8 @@ pub fn is_msvc_runtime_flag(token: &str) -> bool {
         .any(|flag| body.eq_ignore_ascii_case(flag))
 }
 
-/// 清洗 `llvm-config --cxxflags` 后的待透传标志列表：
-/// - 全部 include 形态 token 一律丢弃（主 include 目录由 `--includedir`
-///   单值提供，含空格路径也不会被分词截断）；
-/// - MSVC 目标下额外丢弃运行时库标志，CRT 选择权交给 cc 默认与用户设置。
+/// 清洗 --cxxflags：丢弃全部 include token（主路径由 --includedir
+/// 单值提供），MSVC 目标另丢弃运行时标志。
 pub fn sanitize_cxxflags(cflags: &str, is_msvc: bool) -> Vec<String> {
     let mut sanitized = Vec::new();
     let mut iter = split_shell_words(cflags).into_iter();
