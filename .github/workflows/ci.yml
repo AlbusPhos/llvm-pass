@@ -262,7 +262,13 @@ jobs:
       - name: cargo test --lib (Windows, link mode)
         if: runner.os == 'Windows'
         shell: bash
-        run: cargo test --lib --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
+        # Swatinem 缓存恢复的 cxx 桥对象可能是在无 /MT 环境时编译的
+        #（cargo 指纹不感知中途出现的 CXXFLAGS），强制其按当前
+        # job 级环境变量以 /MT 重编，避免与静态库 LNK2038。
+        run: |
+          set -euo pipefail
+          cargo clean -p cxx
+          cargo test --lib --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
 
       - name: build demo plugin (Windows, link mode)
         if: runner.os == 'Windows'
