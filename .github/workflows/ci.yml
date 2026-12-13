@@ -259,25 +259,27 @@ jobs:
       # 官方归档静态库按 /MT 构建，llvm-sys wrapper 与 cxx 桥需对齐，
       # 且必须在 job 首次编译前生效。这是 CI 层面的对齐措施；
       # llvm-sys 上游的 --cflags 清洗问题不在本库范围（TODO.md D3 残留）。
+      # 注意：Windows 步骤不用 shell: bash。Git Bash（MSYS2）会在启动
+      # win32 子进程时把形如 /MT 的环境变量值做路径转换（变成
+      # C:/Program Files/Git/MT），导致 /MT 失效（日志中 D9024 可见），
+      # 故用默认 pwsh 并显式检查原生命令退出码。
+      # Swatinem 缓存恢复的 cxx 桥对象可能是在无 /MT 环境时编译的
+      #（cargo 指纹不感知中途出现的 CXXFLAGS），强制其以 /MT 重编。
       - name: cargo test --lib (Windows, link mode)
         if: runner.os == 'Windows'
-        shell: bash
-        # Swatinem 缓存恢复的 cxx 桥对象可能是在无 /MT 环境时编译的
-        #（cargo 指纹不感知中途出现的 CXXFLAGS），强制其按当前
-        # job 级环境变量以 /MT 重编，避免与静态库 LNK2038。
         run: |
-          set -euo pipefail
+          $ErrorActionPreference = "Stop"
           cargo clean -p cxx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --lib --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: build demo plugin (Windows, link mode)
         if: runner.os == 'Windows'
-        shell: bash
         run: |
-          set -euo pipefail
-          cargo build --manifest-path tests/demo/plugin/Cargo.toml \
-            --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" \
-            --target-dir "$RUNNER_TEMP/demo-plugin-build" --locked
+          $ErrorActionPreference = "Stop"
+          cargo build --manifest-path tests/demo/plugin/Cargo.toml --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --target-dir "$env:RUNNER_TEMP/demo-plugin-build" --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   msrv:
     name: MSRV 1.88 + LLVM 23
