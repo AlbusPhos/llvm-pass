@@ -403,9 +403,9 @@ fn basic_block_helpers_and_data_layout() {
     let split = entry.split_at(branch, "split");
     assert_eq!(block_name(split), "split");
     // LLVM 23 将 `br` 拆分为 UncondBr / CondBr 两个 opcode。
-    #[cfg(feature = "llvm23")]
+    #[cfg(any(feature = "llvm23", feature = "llvm23-link"))]
     let expected_branch_opcode = InstructionOpcode::UncondBr;
-    #[cfg(not(feature = "llvm23"))]
+    #[cfg(not(any(feature = "llvm23", feature = "llvm23-link")))]
     let expected_branch_opcode = InstructionOpcode::Br;
     assert_eq!(
         entry.get_terminator().unwrap().get_opcode(),

@@ -114,6 +114,10 @@ jobs:
           set -euo pipefail
           EXCLUDES="default"
           for v in 18 19 20 21 22 23; do
+            # 所有 link 选择器在 plain 矩阵中整组排除（由独立 link-mode job 覆盖）：
+            # 否则 each-feature 会把同大版本的 llvmXX 与 llvmXX-link 同时启用，
+            # 在构建脚本阶段因双选择器被明确拒绝。
+            EXCLUDES="$EXCLUDES,llvm$v-link"
             if [ "$v" != "${{ matrix.llvm }}" ]; then
               EXCLUDES="$EXCLUDES,llvm$v"
             fi
@@ -128,6 +132,58 @@ jobs:
 
       - name: test
         run: cargo test --no-default-features --features "$FEATURES" --locked
+
+  link-mode:
+    name: LLVM ${{ matrix.llvm }}-link + inkwell
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - llvm: "21"
+          - llvm: "23"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install LLVM ${{ matrix.llvm }} (link mode prerequisites)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y wget lsb-release software-properties-common gnupg
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ matrix.llvm }}
+          sudo apt-get install -y llvm-${{ matrix.llvm }}-dev clang-${{ matrix.llvm }} libffi-dev
+          # Debian/Ubuntu 发行版把 Polly 静态库拆到独立包；llvm-sys 的静态
+          # 组件清单包含 libPolly，缺件时完整链接会失败（后续步骤降级为 check）。
+          sudo apt-get install -y libpolly-${{ matrix.llvm }}-dev || echo "::warning::libpolly-${{ matrix.llvm }}-dev unavailable; link-mode test will fall back to cargo check"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: link-llvm-${{ matrix.llvm }}
+
+      - name: Configure LLVM environment
+        run: |
+          echo "LLVM_CONFIG_PATH=/usr/bin/llvm-config-${{ matrix.llvm }}" >> "$GITHUB_ENV"
+          echo "LLVM_SYS_$(( ${{ matrix.llvm }} * 10 + 1 ))_PREFIX=/usr/lib/llvm-${{ matrix.llvm }}" >> "$GITHUB_ENV"
+
+      - name: clippy (link mode)
+        run: cargo clippy --all-targets --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" -- -D warnings
+
+      - name: test (link mode)
+        run: |
+          set -euo pipefail
+          if [ -f "/usr/lib/llvm-${{ matrix.llvm }}/lib/libPolly.a" ]; then
+            # 静态 LLVM 组件引用 libffi 符号，本 crate 保留 inkwell 的
+            # no-libffi-linking，最终测试二进制须自行链接 ffi。
+            RUSTFLAGS="-l ffi" cargo test --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
+          else
+            echo "::warning::libPolly.a missing; falling back to cargo check for link mode"
+            cargo check --all-targets --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
+          fi
 
   msrv:
     name: MSRV 1.88 + LLVM 23

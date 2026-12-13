@@ -13,6 +13,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增 `LLVM_VERSION`、`LLVM_VERSION_MINOR`、`LLVM_VERSION_PATCH` 常量（构建期由 `llvm-config --version` 注入完整版本三元组）；`export_llvm_plugin!` 生成的入口在加载时通过 `LLVMGetVersion` 校验宿主 LLVM 版本：主版本不一致终止并打印双方版本，次版本不一致打印警告。
+
+### Changed
+
+- `PreserveCFG` 的实现由 `preserveSet<CFGAnalyses>()` 改为逐个保留 `DominatorTree`、`PostDominatorTree`、`LoopInfo`：避免引用 `CFGAnalyses::SetKey` 这一在部分宿主（如 macOS rustc 自带 LLVM）导出集中不可见的数据符号。对仅检查 CFG set 的分析（如 MemorySSA）会至多触发重算，不影响正确性。
+- [BREAKING] inkwell 集成不再硬编码启用 `target-all`：此前可用的全部 target init API（`LLVMInitialize*`）默认消失，需要时显式启用新增的 `inkwell-target-all` 特性（隐含 `inkwell`）。官方部分发行版未构建全部 target，此前会因缺失符号链接失败。
+- 新增链接模式选择器 `llvm18-link` … `llvm23-link`：启用 inkwell 时转发为普通链接（`inkwell/llvmXX-1`），替代此前焊死的 `no-llvm-linking`，适用于 Windows 等无宿主符号绑定机制的平台与静态内嵌场景。每次构建仍必须恰好启用一个版本选择器，同大版本的宿主/链接模式不可同时启用（构建脚本阶段明确报错）。Linux 静态链接须备齐完整静态组件库（Debian/Ubuntu 需 `libpolly-<ver>-dev`）并自行链接 libffi。
+- `llvm-config` 查找顺序扩展为 `LLVM_CONFIG_PATH` → `LLVM_SYS_<后缀>_PREFIX/bin` → PATH 版本化名称 → 平台默认路径（Windows `%ProgramFiles%\LLVM\bin`、Linux `/usr/lib/llvm-<ver>/bin`、macOS Homebrew），并新增对 `LLVM_SYS_<后缀>_PREFIX` 变更的 rerun 监听。
+- 插件 cdylib 的未解析符号参数改按 `CARGO_CFG_TARGET_OS` 判断目标平台（此前用 `#[cfg(target_os)]`，在交叉编译时指宿主而误判）。
+
+### Fixed
+
+- MSVC/clang-cl 下不再传递 `-isystem`（改经 cc 的 `include()` 输出 `/I`），`--cxxflags` 解析改用尊重引号的分词器（含空格路径不再截断）、头文件目录改由 `--includedir` 单值提供，并过滤透传的 MSVC 运行时标志（`/MD`/`/MT` 家族），CRT 选择交给 cc 默认与用户设置。
+
 ## [0.3.2] - 2026-12-07
 
 ### Added

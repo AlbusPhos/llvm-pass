@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use llvm_pass::{
-    CallGraphAnalysis, DominatorTreeAnalysis, LLVM_VERSION_MAJOR, LoopAnalysis,
-    PostDominatorTreeAnalysis, PreservedAnalyses, split_parametrized_pass_name,
+    CallGraphAnalysis, DominatorTreeAnalysis, LLVM_VERSION, LLVM_VERSION_MAJOR, LLVM_VERSION_MINOR,
+    LLVM_VERSION_PATCH, LoopAnalysis, PostDominatorTreeAnalysis, PreservedAnalyses,
+    split_parametrized_pass_name,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,21 @@ fn resolve_rustc_toolchain() -> Option<String> {
     }
 
     Some(toolchain)
+}
+
+/// build.rs 注入的完整版本常量须与所选主版本特性一致（防止注入缺失时
+/// 静默拿空字符串）。精确的 minor/patch 随发行版而变，只校验自洽性。
+#[test]
+fn test_llvm_version_constants_consistent() {
+    assert_eq!(
+        LLVM_VERSION,
+        format!("{LLVM_VERSION_MAJOR}.{LLVM_VERSION_MINOR}.{LLVM_VERSION_PATCH}"),
+        "LLVM_VERSION={LLVM_VERSION:?} 与常量不一致，build.rs 注入可能失效"
+    );
+    assert!(
+        LLVM_VERSION.starts_with(&format!("{LLVM_VERSION_MAJOR}.")),
+        "LLVM_VERSION={LLVM_VERSION:?} 主版本与特性不符"
+    );
 }
 
 #[test]

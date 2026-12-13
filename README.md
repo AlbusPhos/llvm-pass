@@ -14,7 +14,7 @@
 
 本项目是一个面向 LLVM 18 ~ 23 的 Rust 插件开发框架。它通过 [`cxx`](https://cxx.rs/) 在 Rust 与 LLVM C++ API 之间建立一层窄桥接，使开发者可以用安全的 Rust trait 和闭包编写 Module/Function Pass，并注册到 LLVM `PassBuilder` 的各类扩展点与自定义 `-passes=` 解析流程。库同时产出 `rlib` 与 `cdylib`，既可作为依赖被插件工程引用，也可直接编译为 `opt` / `clang` / `rustc` 可加载的 Pass 插件。
 
-LLVM 版本通过 Cargo 特性选择（`llvm18` ~ `llvm23`），默认启用 `llvm23`。构建脚本会自动查找对应版本的 `llvm-config-{version}`，也可通过环境变量 `LLVM_CONFIG_PATH` 显式指定。此外，可通过可选的 `inkwell` 特性将 `ModuleRef` / `FunctionRef` 无缝转换为 [`inkwell`](https://github.com/TheDan64/inkwell) 的安全 IR 视图。
+LLVM 版本通过 Cargo 特性选择（`llvm18` ~ `llvm23`），默认启用 `llvm23`。构建脚本会自动查找对应版本的 `llvm-config`（依次尝试 `LLVM_CONFIG_PATH`、`LLVM_SYS_<版本后缀>_PREFIX` 前缀、PATH 中的版本化名称与平台默认路径），也可通过 `LLVM_CONFIG_PATH` 显式指定。此外，可通过可选的 `inkwell` 特性将 `ModuleRef` / `FunctionRef` 无缝转换为 [`inkwell`](https://github.com/TheDan64/inkwell) 的安全 IR 视图。
 
 ## 快速开始 (Quick Start)
 
@@ -254,18 +254,38 @@ fn register(pb: &mut PassBuilder) {
 | `llvm22`         | 22        | v2                          |
 | `llvm23`（默认） | 23        | v2                          |
 
-- 每次构建必须且只能启用一个 `llvm*` 特性；同时启用多个或全部不启用都会得到明确的编译错误。
-- 插件工程与其依赖必须选择相同的 LLVM 版本，否则无法被宿主加载。
+每个 `llvmXX` 都有对应的链接模式选择器 `llvmXX-link`（同大版本、同插件 API，区别仅在于是否经 inkwell/llvm-sys 链接 LLVM 库，详见下方链接模式小节）。
+
+- 每次构建必须且只能启用一个版本选择器（`llvmXX` 或 `llvmXX-link`）；同大版本的两种模式不可同时启用，同时启用多个或全部不启用都会得到明确的编译错误。
+- 插件工程与其依赖必须选择相同的 LLVM 版本，否则无法被宿主加载。注意，仅主版本一致并不够：插件须与宿主（`opt` / `clang` / `rustc`）按**相同点版本、同一发行版**构建。不同发行版对 C++ 符号的导出集并不一致（例如 macOS 上 rustc 自带 LLVM 未导出 `CFGAnalyses::SetKey` 数据符号），即使主版本相同也可能在加载期报 `symbol not found`。构建前可用 `llvm-config --version`、`opt --version`、`rustc -vV`（查看 `LLVM version:` 行）三方核对版本一致。
+- 插件入口（`llvmGetPassPluginInfo`）会在加载后调用宿主的 `LLVMGetVersion` 做运行时自检：主版本不一致时打印双方版本并终止进程，次版本不一致时打印警告。该自检只能覆盖“符号恰好能解析”的情形；跨大版本或跨发行版加载时若先出现符号缺失错误，应以构建期三方版本核对为准。
 - LLVM 18 / 19 的模块级扩展点回调不提供 LTO 阶段，此时 `LtoPhase` 恒为 `None`（表示信息不可用）。
 - LLVM 23 起 `OptimizationLevel` 移除了 `Os` / `Oz`：clang 的 `-Os` / `-Oz` 会以 `O2` 加 `optsize` / `minsize` 函数属性的方式传入扩展点回调，因此回调中的 `OptLevel` 不会再出现 `Os` / `Oz`。
-- 可通过 `llvm_pass::LLVM_VERSION_MAJOR` 获取当前绑定的主版本号。
-- 启用可选的 `inkwell` 特性时，所选 `llvm*` 特性会自动转发至 `inkwell`（启用对应的 `no-llvm-linking` 模式以避免符号冲突），并在根模块重导出 `llvm_pass::inkwell`；请勿在下游额外声明不同 LLVM 版本的 `inkwell` 依赖，以免 Cargo 特性合并后触发冲突。
+- 可通过 `llvm_pass::LLVM_VERSION_MAJOR` 获取当前绑定的主版本号；`llvm_pass::LLVM_VERSION`、`LLVM_VERSION_MINOR`、`LLVM_VERSION_PATCH` 提供构建期 `llvm-config` 报告的完整版本三元组。
+- 启用可选的 `inkwell` 特性时，所选版本选择器会自动转发至 `inkwell`：宿主模式（`llvmXX`）启用对应的 `no-llvm-linking`（符号由宿主进程提供），链接模式（`llvmXX-link`）启用普通链接（llvm-sys 正常链接），并在根模块重导出 `llvm_pass::inkwell`；请勿在下游额外声明不同 LLVM 版本的 `inkwell` 依赖，以免 Cargo 特性合并后触发冲突。
+- inkwell 集成默认不启用任何 target init 函数（`LLVMInitialize*`），部分 LLVM 发行版并未构建全部 target，无条件启用会导致链接失败。如确实需要跨 target 的 init API，显式启用 `inkwell-target-all` 特性（该特性隐含 `inkwell`）。若最终二进制仍提示缺失某个 `LLVMInitialize*目标符号`，多半是依赖图中的其它 crate 统一化带入了 `inkwell/target-all`，可用 `cargo tree -f "{p} {f}" -i inkwell --prefix none` 或 `cargo tree -e features -i inkwell --prefix none` 排查来源并在该 crate 侧关闭其默认 features。
+
+### 链接模式 (Link Modes)
+
+| 模式 | 选择器示例 | 启用 inkwell 时的转发 | 适用场景 |
+|:--|:--|:--|:--|
+| 宿主模式（默认） | `llvm23` | `inkwell/llvm23-1-no-llvm-linking`：不链接 LLVM，符号由宿主进程在插件加载时提供 | Linux/macOS 上构建供 `opt`/`clang`/`rustc` 加载的插件 |
+| 链接模式 | `llvm23-link` | `inkwell/llvm23-1`：llvm-sys 按普通链接行为拉入 LLVM 库（默认偏好静态） | Windows 等无宿主符号绑定机制的平台；把 LLVM 静态内嵌到同一二进制的自托管程序 |
+
+- 链接模式仅经 inkwell/llvm-sys 生效：不启用 `inkwell` 时两种模式对 shim 本身没有区别（C++ 符号始终依赖宿主或最终链接提供）。
+- **双实例风险**：链接模式把 LLVM 链入插件后，插件内的 LLVM 与宿主进程内的 LLVM 是两个独立实例，`AnalysisKey` 等静态标识的地址不一致，分析查询可能失效或触发断言，并有跨实例对象所有权风险。链接模式主要面向 Windows 及自托管（同一二进制同时链接同一套 LLVM 库）场景，Linux/macOS 的宿主加载插件请使用默认宿主模式。
+- Linux 静态链接前置条件：发行版须提供完整的静态组件库（Debian/Ubuntu 的 Polly 被拆包，需要额外安装 `libpolly-<ver>-dev`）；静态组件引用的 libffi 符号（`ffi_call` 等）须由最终二进制自行链接（本 crate 刻意保留 inkwell 的 `no-libffi-linking`），可通过最终 crate build.rs 发出 `cargo:rustc-link-lib=ffi` 或 `RUSTFLAGS="-l ffi"` 补齐。
+- 每个大版本各有宿主与链接两种选择器（`llvm18`/`llvm18-link` … `llvm23`/`llvm23-link`），每次构建恰好启用一个；同时启用同大版本的两种模式会在构建脚本阶段被明确拒绝——Cargo feature 无法表达互斥，且 llvm-sys 在 `no-llvm-linking` 与链接偏好并存时会静默优先前者。
 
 ```bash
 # 默认 LLVM 23
 cargo build --release
 # 切换到 LLVM 18
 cargo build --release --no-default-features --features llvm18
+# 链接模式（Windows / 静态内嵌场景；需要完整的静态组件库，见上方说明）
+cargo build --release --no-default-features --features llvm23-link,inkwell
+# 需要 inkwell 的全部 target init API（隐含 inkwell）
+cargo build --release --no-default-features --features llvm23,inkwell-target-all
 # 非标准安装路径
 LLVM_CONFIG_PATH=/opt/llvm-19/bin/llvm-config \
   cargo build --release --no-default-features --features llvm19
@@ -276,6 +296,8 @@ LLVM_CONFIG_PATH=/opt/llvm-19/bin/llvm-config \
 LLVM_SYS_191_PREFIX=/opt/llvm-19 \
   cargo build --release --no-default-features --features llvm19,inkwell
 ```
+
+Windows：官方安装器版 LLVM **不包含** `llvm-config.exe`（只有 `clang+llvm-*-x86_64-pc-windows-msvc.tar.xz` 归档版包含），请改用归档版、vcpkg 或 MSYS2 的 LLVM，并通过 `LLVM_CONFIG_PATH` 显式指向其 `llvm-config.exe`（或仅设置 `LLVM_SYS_<后缀>_PREFIX`，构建脚本会自动在该前缀的 `bin` 目录下查找）。MSVC 目标下构建脚本使用 `/I` 形式包含 LLVM 头文件，不再需要 `-isystem` 改写或编译器包装器 workaround。注意，Windows 下插件仍存在宿主符号绑定方面的限制（无法像 Linux/macOS 那样以未解析符号链接成插件、借用宿主进程的 LLVM 符号），宿主加载型插件在 Windows 上的支持仍在评估中（详见仓库 `TODO.md` D2），现阶段 Windows 主要面向构建验证以及静态链接内嵌场景。
 
 ## API 预览 (API Overview)
 
@@ -310,10 +332,14 @@ cargo test --no-default-features --features llvm23
 # 同时验证可选的 inkwell 集成
 cargo clippy --all-targets --no-default-features --features llvm23,inkwell -- -D warnings
 cargo test --no-default-features --features llvm23,inkwell
-# 可选：用 cargo-hack 检查基础与 inkwell 特性组合（需安装 cargo-hack）
+# 同时验证链接模式（静态组件不完整时至少保证 cargo check 通过；
+# 完整测试需补齐静态库前置条件，见“链接模式”小节）
+cargo clippy --all-targets --no-default-features --features llvm23-link,inkwell -- -D warnings
+# 可选：用 cargo-hack 检查特性组合（需安装 cargo-hack）
+# llvm*-link 选择器在本机以 llvm23 为基线时整组排除，由链接模式单独验证；
 # 使用其他 LLVM 版本时，将 llvm23 与 exclude 列表同步替换。
 cargo hack check --each-feature \
-  --exclude-features "default,llvm18,llvm19,llvm20,llvm21,llvm22" \
+  --exclude-features "default,llvm18,llvm19,llvm20,llvm21,llvm22,llvm18-link,llvm19-link,llvm20-link,llvm21-link,llvm22-link,llvm23-link" \
   --features llvm23 --all-targets
 # 安装了其他 LLVM 版本时，替换为 llvm18 / llvm19 / llvm20 / llvm21 / llvm22
 ```

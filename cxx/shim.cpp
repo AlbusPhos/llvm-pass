@@ -6,6 +6,7 @@
 #include "llvm-pass/src/lib.rs.h"
 
 #include "llvm/Config/llvm-config.h"
+#include "llvm-c/Core.h"
 #include <iterator>
 #include <optional>
 
@@ -102,7 +103,14 @@ static llvm::PreservedAnalyses map_preserved_analyses(uint32_t mask) {
 
     llvm::PreservedAnalyses PA;
     if (mask & PA_CFG) {
-        PA.preserveSet<CFGAnalyses>();
+        // 不使用 preserveSet<CFGAnalyses>()：它引用 CFGAnalyses::SetKey
+        // 这一 LLVM_ABI 数据符号，而该符号在部分宿主（例如 macOS 上
+        // rustc 自带 LLVM）的导出集中不可见，会在插件加载期直接失败。
+        // Rust 侧 PreserveCFG 文档承诺的正是下面三项核心分析，逐个
+        // preserve 与之等价（对仅检查 CFG set 的分析至多触发重算）。
+        PA.preserve<DominatorTreeAnalysis>();
+        PA.preserve<PostDominatorTreeAnalysis>();
+        PA.preserve<LoopAnalysis>();
     }
     if (mask & PA_DOMINATOR_TREE) {
         PA.preserve<DominatorTreeAnalysis>();
@@ -123,6 +131,21 @@ static llvm::PreservedAnalyses map_preserved_analyses(uint32_t mask) {
         PA.preserve<GlobalsAA>();
     }
     return PA;
+}
+
+uint64_t llvm_pass_runtime_llvm_version() {
+    // LLVMGetVersion 输出宿主进程内建 LLVM 的版本三元组。返回值打包为
+    // (major << 32) | (minor << 16) | patch，解包与比对逻辑在 Rust 侧。
+    // 该符号属 LLVM-C 稳定导出，宿主普遍提供；若宿主导出集缺失本符号，
+    // 插件会在加载期以明确的符号缺失报错（与旧版引用冷门 C++ 模板
+    // 符号时的情形不同，此符号在各发行版均为标准导出）。
+    unsigned Major = 0;
+    unsigned Minor = 0;
+    unsigned Patch = 0;
+    LLVMGetVersion(&Major, &Minor, &Patch);
+    return (static_cast<uint64_t>(Major) << 32) |
+           (static_cast<uint64_t>(Minor) << 16) |
+           static_cast<uint64_t>(Patch);
 }
 
 template <typename T>
