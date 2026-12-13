@@ -433,6 +433,19 @@ fn test_clang_c_and_cpp_with_lto_phases() {
 
 #[test]
 fn test_rustc_llvm_plugin_integration() {
+    // macOS + rustc 1.92（LLVM 21）宿主的 libLLVM 未导出分析类的
+    // AnalysisKey 数据符号（例如 LoopAnalysis::Key），插件会在 dlopen
+    // 阶段以 symbol not found 失败——这是宿主导出集限制（见 TODO.md
+    // D7 的复核结论），与插件构建方式无关；opt/clang 宿主不受影响。
+    // 该组合直接跳过（与下游 Albedollvm macOS 改用 LLVM 23 的处理一致）。
+    if cfg!(target_os = "macos") && LLVM_VERSION_MAJOR == 21 {
+        eprintln!(
+            "Skipping rustc integration test on macOS/LLVM 21: \
+             rustc 1.92 bundled LLVM does not export analysis key symbols"
+        );
+        return;
+    }
+
     let Some(toolchain) = resolve_rustc_toolchain() else {
         eprintln!(
             "Skipping rustc integration test for LLVM {LLVM_VERSION_MAJOR}: \

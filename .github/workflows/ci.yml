@@ -199,7 +199,7 @@ jobs:
             llvm_env: "211"
           - os: windows-2022
             llvm: "23"
-            llvm_version: "23.1.8"
+            llvm_version: "23.1.7"
             llvm_env: "231"
           - os: macos-15
             llvm: "21"
@@ -207,7 +207,7 @@ jobs:
             llvm_env: "211"
           - os: macos-15
             llvm: "23"
-            llvm_version: "23.1.8"
+            llvm_version: "23.1.7"
             llvm_env: "231"
     steps:
       - uses: actions/checkout@v7

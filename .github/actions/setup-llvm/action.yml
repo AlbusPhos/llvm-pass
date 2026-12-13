@@ -134,3 +134,21 @@ runs:
         "LLVM_SYS_${{ inputs.llvm_env }}_PREFIX=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
         "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
         Copy-Item $opt (Join-Path $root "bin\opt-${{ inputs.llvm }}.exe") -Force
+
+        # llvm-sys 在链接模式下按 llvm-config --system-libs 发出 libxml2s.lib，
+        # 但官方归档不随附该库（LLVM 构建期第三方库）；本次链接不会拉入引用
+        # 它的 XMLPrinter 组件，生成空存根库避免 LNK1181。
+        $stubLib = Join-Path $root "lib\libxml2s.lib"
+        if (!(Test-Path $stubLib)) {
+          $stubSrc = Join-Path $env:RUNNER_TEMP "empty_libxml2s.c"
+          $stubObj = Join-Path $env:RUNNER_TEMP "empty_libxml2s.obj"
+          "" | Set-Content $stubSrc
+          & (Join-Path $root "bin\clang-cl.exe") /nologo /c $stubSrc "/Fo$stubObj"
+          if ($LASTEXITCODE -ne 0) {
+            throw "clang-cl empty stub compile failed with exit code $LASTEXITCODE"
+          }
+          & (Join-Path $root "bin\llvm-lib.exe") "/OUT:$stubLib" $stubObj
+          if ($LASTEXITCODE -ne 0) {
+            throw "llvm-lib stub archive failed with exit code $LASTEXITCODE"
+          }
+        }
