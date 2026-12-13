@@ -233,7 +233,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: smoke-${{ runner.os }}-llvm-${{ matrix.llvm }}
+          # v2：/MT 环境变量改为 setup 阶段注入后，旧缓存中按 /MD 编译的
+          # 依赖对象指纹无法感知新环境变量，须整键失效重编。
+          key: smoke-v2-${{ runner.os }}-llvm-${{ matrix.llvm }}
 
       - name: cargo check
         run: cargo check --all-targets --no-default-features --features "llvm${{ matrix.llvm }}" --locked
@@ -253,23 +255,21 @@ jobs:
       # 加载型集成测试暂不可行（TODO.md PR5）。lib 测试以链接模式让
       # llvm-sys 把 LLVM 静态库链入测试二进制，并单独验证 demo 插件
       # 在链接模式下可静态链接成功（不再需要空桩补齐 target 符号）。
-      # 官方归档静态库按 /MT 构建；llvm-sys 的 wrapper 对象按其自身
-      # --cflags 编译、cxx 桥按 /MD 编译，两者不一致会触发 LNK2038。
-      # 用通用与 target 专属 CXXFLAGS/CFLAGS 统一到 /MT（target 专属
-      # 优先级更高，可覆盖 llvm-sys 在进程内改写的通用 CFLAGS）。
-      # 这是 CI 层面的对齐措施；llvm-sys 上游的 --cflags 清洗问题
-      # 不在本库范围（见 TODO.md D3 残留说明）。
+      # /MT 环境变量已在 setup-llvm 阶段注入（见该 action 内注释）：
+      # 官方归档静态库按 /MT 构建，llvm-sys wrapper 与 cxx 桥需对齐，
+      # 且必须在 job 首次编译前生效。这是 CI 层面的对齐措施；
+      # llvm-sys 上游的 --cflags 清洗问题不在本库范围（TODO.md D3 残留）。
       - name: cargo test --lib (Windows, link mode)
         if: runner.os == 'Windows'
         shell: bash
-        run: CFLAGS=/MT CXXFLAGS=/MT CFLAGS_x86_64_pc_windows_msvc=/MT CXXFLAGS_x86_64_pc_windows_msvc=/MT cargo test --lib --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
+        run: cargo test --lib --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
 
       - name: build demo plugin (Windows, link mode)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          CFLAGS=/MT CXXFLAGS=/MT CFLAGS_x86_64_pc_windows_msvc=/MT CXXFLAGS_x86_64_pc_windows_msvc=/MT cargo build --manifest-path tests/demo/plugin/Cargo.toml \
+          cargo build --manifest-path tests/demo/plugin/Cargo.toml \
             --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" \
             --target-dir "$RUNNER_TEMP/demo-plugin-build" --locked
 
