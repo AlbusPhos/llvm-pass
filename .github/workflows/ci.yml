@@ -185,6 +185,88 @@ jobs:
             cargo check --all-targets --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
           fi
 
+  platform-smoke:
+    name: smoke ${{ matrix.os }} LLVM ${{ matrix.llvm }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            llvm: "21"
+            llvm_version: "21.1.8"
+            llvm_env: "211"
+          - os: windows-2022
+            llvm: "23"
+            llvm_version: "23.1.8"
+            llvm_env: "231"
+          - os: macos-15
+            llvm: "21"
+            llvm_version: "21.1.8"
+            llvm_env: "211"
+          - os: macos-15
+            llvm: "23"
+            llvm_version: "23.1.8"
+            llvm_env: "231"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install LLVM ${{ matrix.llvm }}
+        uses: ./.github/actions/setup-llvm
+        with:
+          llvm: ${{ matrix.llvm }}
+          llvm_version: ${{ matrix.llvm_version }}
+          llvm_env: ${{ matrix.llvm_env }}
+
+      - name: Show LLVM configuration
+        shell: bash
+        run: |
+          echo "--- llvm-config --version ---"; "$LLVM_CONFIG_PATH" --version
+          echo "--- llvm-config --cxxflags ---"; "$LLVM_CONFIG_PATH" --cxxflags
+          echo "--- llvm-config --includedir ---"; "$LLVM_CONFIG_PATH" --includedir
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: smoke-${{ runner.os }}-llvm-${{ matrix.llvm }}
+
+      - name: cargo check
+        run: cargo check --all-targets --no-default-features --features "llvm${{ matrix.llvm }}" --locked
+
+      - name: clippy
+        run: cargo clippy --all-targets --no-default-features --features "llvm${{ matrix.llvm }},inkwell" -- -D warnings
+
+      # macOS：完整测试（含 opt/clang 加载 demo 插件；rustc 集成在对应
+      # 工具链未安装时按既有逻辑跳过）。这同时验证 cdylib-link-arg 的
+      # 传递语义（TODO.md D10）：macOS 链接需要 -undefined dynamic_lookup
+      # 才可能成功，测试通过即证明该参数由本库传递到了 demo 插件。
+      - name: cargo test (full)
+        if: runner.os != 'Windows'
+        run: cargo test --no-default-features --features "llvm${{ matrix.llvm }},inkwell" --locked
+
+      # Windows：宿主加载型插件仍受 D2 限制（无宿主符号绑定机制），
+      # 加载型集成测试暂不可行（TODO.md PR5）。lib 测试以链接模式让
+      # llvm-sys 把 LLVM 静态库链入测试二进制，并单独验证 demo 插件
+      # 在链接模式下可静态链接成功（不再需要空桩补齐 target 符号）。
+      - name: cargo test --lib (Windows, link mode)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cargo test --lib --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" --locked
+
+      - name: build demo plugin (Windows, link mode)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path tests/demo/plugin/Cargo.toml \
+            --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" \
+            --target-dir "$RUNNER_TEMP/demo-plugin-build" --locked
+
   msrv:
     name: MSRV 1.88 + LLVM 23
     runs-on: ubuntu-24.04

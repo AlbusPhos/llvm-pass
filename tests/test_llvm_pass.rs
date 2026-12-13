@@ -7,10 +7,11 @@ use llvm_pass::{
     LLVM_VERSION_PATCH, LoopAnalysis, PostDominatorTreeAnalysis, PreservedAnalyses,
     split_parametrized_pass_name,
 };
+use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// LLVM 主版本 → 可加载对应插件的 rustc 工具链。
 const RUSTC_TOOLCHAINS: &[(&str, &str)] = &[
@@ -188,9 +189,57 @@ fn get_plugin_dylib() -> &'static Path {
     })
 }
 
+static TOOL_CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+
+/// 校验候选工具可执行且其 `--version` 输出主版本与当前绑定一致。
+/// opt 输出含 `LLVM version 21.…`、clang/clang++ 含 `clang version 21.…`，
+/// 两者均匹配子串 `version <major>.`。
+fn tool_matches_major(tool: &Path) -> bool {
+    let Ok(output) = Command::new(tool).arg("--version").output() else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.contains(&format!("version {LLVM_VERSION_MAJOR}."))
+}
+
+/// 解析 LLVM 工具（opt/clang/clang++）路径（TODO.md A2）：
+/// ① `LLVM_CONFIG_PATH` 同目录下的 `<tool>[.exe]`（Homebrew/Windows
+/// 归档只有无版本后缀的名字）；
+/// ② PATH 中的 `<tool>-<major>[.exe]`（Debian apt 布局）；
+/// ③ PATH 中的 `<tool>[.exe]`；
+/// 每级都校验 `--version` 主版本，避免误用另一 LLVM 版本的工具。
+/// 全部不匹配时回退到版本化名称，让后续命令以带名字的报错失败。
 fn llvm_tool(base_tool: &str) -> PathBuf {
-    let versioned_tool = format!("{}-{}", base_tool, LLVM_VERSION_MAJOR);
-    PathBuf::from(versioned_tool)
+    let mut cache = TOOL_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("tool cache mutex poisoned");
+    if let Some(cached) = cache.get(base_tool) {
+        return cached.clone();
+    }
+
+    let exe_suffix = std::env::consts::EXE_SUFFIX;
+    let versioned = PathBuf::from(format!("{}-{LLVM_VERSION_MAJOR}{exe_suffix}", base_tool));
+    let bare = PathBuf::from(format!("{base_tool}{exe_suffix}"));
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(config_path) = env::var("LLVM_CONFIG_PATH")
+        && let Some(dir) = Path::new(&config_path).parent()
+    {
+        candidates.push(dir.join(format!("{base_tool}{exe_suffix}")));
+    }
+    candidates.push(versioned.clone());
+    candidates.push(bare);
+
+    let resolved = candidates
+        .into_iter()
+        .find(|candidate| tool_matches_major(candidate))
+        .unwrap_or(versioned);
+    cache.insert(base_tool.to_string(), resolved.clone());
+    resolved
 }
 
 fn demo_src(file_name: &str) -> PathBuf {

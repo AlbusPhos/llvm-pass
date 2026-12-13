@@ -1,0 +1,136 @@
+name: Setup LLVM
+description: Install LLVM for Linux, macOS and Windows CI jobs.
+
+inputs:
+  llvm:
+    description: LLVM major version
+    required: true
+  llvm_version:
+    description: Full LLVM version (used by the Windows archive)
+    required: true
+  llvm_env:
+    description: llvm-sys environment suffix, e.g. 211 for LLVM 21
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install LLVM (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y wget lsb-release software-properties-common gnupg
+        wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ inputs.llvm }}
+        sudo apt-get install -y llvm-${{ inputs.llvm }}-dev clang-${{ inputs.llvm }}
+        echo "LLVM_CONFIG_PATH=/usr/bin/llvm-config-${{ inputs.llvm }}" >> "$GITHUB_ENV"
+        echo "LLVM_SYS_${{ inputs.llvm_env }}_PREFIX=/usr/lib/llvm-${{ inputs.llvm }}" >> "$GITHUB_ENV"
+        echo "/usr/lib/llvm-${{ inputs.llvm }}/bin" >> "$GITHUB_PATH"
+
+    - name: Install LLVM (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        brew install llvm@${{ inputs.llvm }}
+        prefix="$(brew --prefix llvm@${{ inputs.llvm }})"
+        echo "LLVM_CONFIG_PATH=$prefix/bin/llvm-config" >> "$GITHUB_ENV"
+        echo "LLVM_SYS_${{ inputs.llvm_env }}_PREFIX=$prefix" >> "$GITHUB_ENV"
+        echo "$prefix/bin" >> "$GITHUB_PATH"
+        # 不要把 LLVM 塞进 DYLD_LIBRARY_PATH：stable rustc 自带另一版本
+        # LLVM，会被覆盖。测试 harness 经 LLVM_CONFIG_PATH 同目录解析
+        # opt/clang（见 tests/test_llvm_pass.rs 的 llvm_tool）。
+
+    - name: Cache LLVM (Windows)
+      if: runner.os == 'Windows'
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/llvm-${{ inputs.llvm_version }}
+        key: llvm-${{ inputs.llvm_version }}-windows-x64-v1
+
+    - name: Install LLVM (Windows)
+      if: runner.os == 'Windows' && steps.cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $ProgressPreference = "SilentlyContinue"
+        $version = "${{ inputs.llvm_version }}"
+        $root = Join-Path $env:RUNNER_TEMP "llvm-$version"
+        $archive = Join-Path $env:RUNNER_TEMP "llvm-$version.tar.xz"
+        $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/clang+llvm-$version-x86_64-pc-windows-msvc.tar.xz"
+
+        # Defender 实时扫描会把 4~5 GB 的小文件解压拖到几十分钟；仅排除临时目录。
+        try {
+          Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $root -ErrorAction Stop
+        } catch {
+          Write-Warning "无法添加 Defender 排除路径（继续执行）: $_"
+        }
+
+        $sevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+        if (!(Test-Path $sevenZip)) {
+          $sevenZip = "7z"
+        }
+
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        curl.exe -L --fail --retry 3 -o $archive $url
+
+        # 分两步解压，-aoa 强制覆盖，-bd 关闭进度输出，避免任何交互提示。
+        & $sevenZip x $archive "-o$env:RUNNER_TEMP" -aoa -bd -y
+        if ($LASTEXITCODE -ne 0) {
+          throw "7z x $archive failed with exit code $LASTEXITCODE"
+        }
+        # 7z 把 llvm-<version>.tar.xz 解成同目录下的 llvm-<version>.tar
+        # （不是上游 archive 名 clang+llvm-...tar），按实际产物发现。
+        $tarFileItem = Get-ChildItem $env:RUNNER_TEMP -Filter "*.tar" -File |
+          Sort-Object Length -Descending | Select-Object -First 1
+        if ($null -eq $tarFileItem) {
+          $found = (Get-ChildItem $env:RUNNER_TEMP -File | Select-Object -ExpandProperty Name) -join ", "
+          throw "expected extracted .tar file not found in $env:RUNNER_TEMP (found: $found)"
+        }
+        $tarFile = $tarFileItem.FullName
+        Write-Host "Extracted intermediate tar: $tarFile ($($tarFileItem.Length) bytes)"
+
+        & $sevenZip x $tarFile "-o$root" -aoa -bd -y
+        if ($LASTEXITCODE -ne 0) {
+          throw "7z x $tarFile failed with exit code $LASTEXITCODE"
+        }
+
+        # clang+llvm-<version>-... 顶层目录拉平到 $root。
+        $inner = Get-ChildItem $root -Directory -Filter "clang+llvm-*" | Select-Object -First 1
+        if ($null -ne $inner) {
+          Get-ChildItem $inner.FullName -Force | Move-Item -Destination $root -Force
+          Remove-Item $inner.FullName -Recurse -Force
+        }
+
+        Remove-Item $archive, $tarFile -Force -ErrorAction SilentlyContinue
+
+    - name: Configure LLVM (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $root = Join-Path $env:RUNNER_TEMP "llvm-${{ inputs.llvm_version }}"
+        $config = Join-Path $root "bin\llvm-config.exe"
+        if (!(Test-Path $config)) {
+          throw "llvm-config.exe not found at $config"
+        }
+        $versionOutput = & $config --version
+        if ($LASTEXITCODE -ne 0) {
+          throw "llvm-config --version failed with exit code $LASTEXITCODE"
+        }
+        Write-Host "LLVM version: $versionOutput"
+        Write-Host "llvm-config --cxxflags: $(& $config --cxxflags)"
+        Write-Host "llvm-config --includedir: $(& $config --includedir)"
+
+        $opt = Join-Path $root "bin\opt.exe"
+        if (!(Test-Path $opt)) {
+          throw "opt.exe not found at $opt"
+        }
+
+        "LLVM_CONFIG_PATH=$config" | Out-File -FilePath $env:GITHUB_ENV -Append
+        "LLVM_SYS_${{ inputs.llvm_env }}_PREFIX=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+        "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+        Copy-Item $opt (Join-Path $root "bin\opt-${{ inputs.llvm }}.exe") -Force
