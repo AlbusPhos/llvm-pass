@@ -240,6 +240,18 @@ fn demo_src(file_name: &str) -> PathBuf {
         .join(file_name)
 }
 
+/// 为每个并发运行的 rustc 测试分配独立输出目录，避免产物 `d.ll` 重名冲突。
+fn rustc_out_dir(label: &str) -> PathBuf {
+    let dir = env::temp_dir().join(format!(
+        "llvm_pass_rustc_{label}_{}_{}",
+        LLVM_VERSION_MAJOR,
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create rustc output directory");
+    let _ = std::fs::remove_file(dir.join("d.ll"));
+    dir
+}
+
 #[test]
 fn test_opt_custom_pipeline_and_params() {
     let plugin = get_plugin_dylib();
@@ -445,7 +457,7 @@ fn test_rustc_llvm_plugin_integration() {
 
     let plugin = get_plugin_dylib();
     let rs_file = demo_src("d.rs");
-    let out_dir = env::temp_dir();
+    let out_dir = rustc_out_dir("integration");
 
     let output = Command::new("rustc")
         .arg(format!("+{}", toolchain))
@@ -485,7 +497,7 @@ fn test_rustc_custom_pipeline_with_native_passes() {
 
     let plugin = get_plugin_dylib();
     let rs_file = demo_src("d.rs");
-    let out_dir = env::temp_dir();
+    let out_dir = rustc_out_dir("custom_pipeline");
     let output = Command::new("rustc")
         .arg(format!("+{toolchain}"))
         .env("RUSTC_BOOTSTRAP", "1")
