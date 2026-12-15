@@ -46,6 +46,58 @@ impl ModulePass for DemoModulePass {
     }
 }
 
+/// 测试用 InjectPass：为指定模板函数设置 internal 与 alwaysinline。
+struct DemoInjectPass;
+
+impl ModulePass for DemoInjectPass {
+    fn run(&mut self, module: &mut ModuleRef<'_>) -> PreservedAnalyses {
+        module.for_each_function(|func| {
+            if func.name() == "__inject_tpl" {
+                assert!(!func.is_internal_linkage());
+                func.set_internal_linkage();
+                func.set_alwaysinline();
+                assert!(func.is_internal_linkage());
+                assert!(func.has_enum_attribute("alwaysinline"));
+            }
+        });
+        PreservedAnalyses::None
+    }
+}
+
+/// 测试 FunctionRef 属性/链接性辅助 API 的往返操作。
+struct DemoAttrRoundtripPass;
+
+impl ModulePass for DemoAttrRoundtripPass {
+    fn run(&mut self, module: &mut ModuleRef<'_>) -> PreservedAnalyses {
+        module.for_each_function(|func| {
+            if func.name() == "noinline_fn" {
+                assert!(func.is_internal_linkage());
+                assert!(func.has_enum_attribute("noinline"));
+                func.clear_noinline();
+                func.set_alwaysinline();
+                assert!(!func.has_enum_attribute("noinline"));
+                assert!(func.has_enum_attribute("alwaysinline"));
+            }
+        });
+        PreservedAnalyses::None
+    }
+}
+
+/// 测试用破坏 Pass：为函数添加冲突的 noinline + alwaysinline 属性。
+struct DemoBreakAttrPass;
+
+impl ModulePass for DemoBreakAttrPass {
+    fn run(&mut self, module: &mut ModuleRef<'_>) -> PreservedAnalyses {
+        module.for_each_function(|func| {
+            if func.name() == "plain_fn" {
+                func.set_alwaysinline();
+                let _ = func.add_enum_attribute("noinline", 0);
+            }
+        });
+        PreservedAnalyses::None
+    }
+}
+
 struct DemoFunctionPass {
     params: String,
 }
@@ -96,6 +148,7 @@ export_llvm_plugin! {
         pb.register_pipeline_start_ep_callback(|mpm, level| {
             eprintln!("[TRACE] EP::PipelineStart level={:?}", level);
             mpm.add_pass(DemoModulePass);
+            mpm.add_verifier();
         });
 
         pb.register_pipeline_early_simplification_ep_callback(|_mpm, level, phase| {
@@ -173,6 +226,59 @@ export_llvm_plugin! {
                 "demo-native-module" => {
                     mpm.add_adce();
                     mpm.add_global_dce();
+                    true
+                }
+                "demo-always-inline" => {
+                    mpm.add_always_inliner();
+                    true
+                }
+                "demo-always-inline-dce" => {
+                    mpm.add_always_inliner();
+                    mpm.add_global_dce();
+                    true
+                }
+                "demo-dce-always-inline" => {
+                    mpm.add_global_dce();
+                    mpm.add_always_inliner();
+                    true
+                }
+                "demo-verify" => {
+                    mpm.add_verifier();
+                    true
+                }
+                "demo-inline-dce-verify" => {
+                    mpm.add_always_inliner();
+                    mpm.add_global_dce();
+                    mpm.add_verifier();
+                    true
+                }
+                "demo-inject-inline" => {
+                    mpm.add_pass(DemoInjectPass);
+                    mpm.add_always_inliner();
+                    mpm.add_global_dce();
+                    true
+                }
+                "demo-inject-inline-only" => {
+                    mpm.add_pass(DemoInjectPass);
+                    mpm.add_always_inliner();
+                    true
+                }
+                "demo-attr-roundtrip" => {
+                    mpm.add_pass(DemoAttrRoundtripPass);
+                    mpm.add_always_inliner();
+                    mpm.add_global_dce();
+                    true
+                }
+                "demo-break-attr-verify" => {
+                    mpm.add_pass(DemoBreakAttrPass);
+                    mpm.add_verifier();
+                    true
+                }
+                "demo-verify-repeated" => {
+                    mpm.add_verifier();
+                    mpm.add_always_inliner();
+                    mpm.add_global_dce();
+                    mpm.add_verifier();
                     true
                 }
                 #[cfg(feature = "inkwell")]

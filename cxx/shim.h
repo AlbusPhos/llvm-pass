@@ -43,6 +43,8 @@ void fpm_add_function_pass(llvm::FunctionPassManager &FPM, rust::Box<BoxedFuncti
 // === 原生 LLVM Pass 挂载接口 ===
 void mpm_add_adce_pass(llvm::ModulePassManager &MPM);
 void mpm_add_global_dce_pass(llvm::ModulePassManager &MPM);
+void mpm_add_always_inliner_pass(llvm::ModulePassManager &MPM);
+void mpm_add_verifier_pass(llvm::ModulePassManager &MPM);
 void fpm_add_adce_pass(llvm::FunctionPassManager &FPM);
 void fpm_add_simplify_cfg_pass(llvm::FunctionPassManager &FPM);
 void fpm_add_promote_pass(llvm::FunctionPassManager &FPM);
@@ -67,6 +69,12 @@ llvm::Function *module_first_function(llvm::Module &M);
 llvm::Function *module_next_function(llvm::Module &M, llvm::Function &F);
 
 // === C++ 专属 IR 变换与查询辅助函数 ===
+bool ir_add_function_enum_attribute(llvm::Function &F, rust::Str name, uint64_t value);
+bool ir_remove_function_enum_attribute(llvm::Function &F, rust::Str name);
+bool ir_has_function_enum_attribute(const llvm::Function &F, rust::Str name);
+void ir_function_set_internal_linkage(llvm::Function &F);
+bool ir_function_has_internal_linkage(const llvm::Function &F);
+
 uint32_t ir_change_to_unreachable(llvm::Instruction *I);
 void ir_delete_function_body(llvm::Function &F);
 void ir_set_dso_local(llvm::Value *GV, bool dso_local);

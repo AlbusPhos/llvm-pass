@@ -5,13 +5,18 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
 
-<!-- 仅 version < 1.0.0 保留本段；1.x 项目删除。 -->
 > **版本号说明（0.x 阶段）**：在 1.0.0 发布之前，次版本号（`0.MINOR.0`）的变更
 > 也可能包含破坏性改动，请留意标注为 **[BREAKING]** 的条目。
 
 ---
 
 ## [Unreleased]
+
+### Added
+
+- 新增原生 LLVM Pass 挂载接口：`ModulePassManager::add_always_inliner()`（`AlwaysInlinerPass`）与 `add_verifier()`（`VerifierPass`），与现有 `add_adce()`、`add_global_dce()` 支持在 `ModulePassManager` 中按调用顺序严格追加与组合。
+- 新增 `FunctionRef` 安全属性/链接性辅助 API：`add_enum_attribute`、`remove_attribute`、`has_enum_attribute`、`set_alwaysinline`、`clear_noinline`、`set_internal_linkage`、`is_internal_linkage`（不依赖 `inkwell` 特性）。
+- 新增原生 Pass 集成测试：AlwaysInliner 保留内联汇编属性、与 GlobalDCE 联动清理、comdat 顺序语义、verifier 合法/非法 IR 行为与属性辅助 API；README 增加组合示例与语义说明。
 
 ## [0.4.0] - 2026-12-13
 

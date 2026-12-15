@@ -219,14 +219,26 @@ fn inspect_type(value: llvm_pass::llvm_sys::prelude::LLVMValueRef) {
 use llvm_pass::*;
 
 fn register(pb: &mut PassBuilder) {
-    pb.register_module_pipeline_parsing_callback(|name, mpm| {
-        if name == "my-cleanup" {
+    pb.register_module_pipeline_parsing_callback(|name, mpm| match name {
+        "my-cleanup" => {
             mpm.add_adce();
             mpm.add_global_dce();
             true
-        } else {
-            false
         }
+        "anti-disassembly" | "ad" => {
+            mpm.add_pass(|m: &mut ModuleRef<'_>| {
+                let _ = m.name();
+                PreservedAnalyses::None
+            });
+            mpm.add_always_inliner();
+            mpm.add_global_dce();
+            true
+        }
+        "debug-verify" => {
+            mpm.add_verifier();
+            true
+        }
+        _ => false,
     });
 
     pb.register_function_pipeline_parsing_callback(|name, fpm| {
@@ -240,6 +252,30 @@ fn register(pb: &mut PassBuilder) {
     });
 }
 ```
+
+原生 Pass 方法与自定义 `add_pass` 都按调用顺序立即追加到同一个管线，不会重排或延迟：
+
+- `add_always_inliner()` 封装 `AlwaysInlinerPass`，只内联符合 LLVM 原生规则的目标（LLVM 18–22 为 `alwaysinline` 函数，LLVM 23 原生还会处理 `flatten` 函数）；它不等价于完整优化内联器。内联复用 LLVM `InlineFunction`，会保留调用指令属性（例如内联汇编的 `sideeffect`、`alignstack`、`inteldialect` 与约束字符串）、返回值类型及调试信息元数据。LLVM 18–23 的 `AlwaysInlinerPass` 还会自行删除已无引用的内部 `alwaysinline` 定义，后续 `add_global_dce()` 用于清理其他死代码。
+- `add_global_dce()` 封装 `GlobalDCEPass`，只清理无引用的 internal/local 定义；external 定义（例如未 internalize 的模板函数）不会被删除，下游需要先将模板函数设为 `internal` 等内部链接性。
+- `add_verifier()` 封装 `VerifierPass`，保持 LLVM 默认行为（`FatalErrors = true`）：IR 非法时打印 LLVM 诊断并以进程级错误终止，不会转成 Rust panic。通常只在测试/调试管线中使用，会增加编译期校验成本；与 `-passes=ad,verify` 中的 LLVM 内建 `verify` 一样可组合。函数同时带有 `alwaysinline` 与 `noinline` 等冲突属性时，verifier 会报告属性不兼容错误。
+
+`FunctionRef` 提供不依赖 `inkwell` 特性的属性与链接性辅助方法，便于下游在注入模板函数时完成 internalize 与属性设置：
+
+```rust
+use llvm_pass::*;
+
+fn prepare_template(func: &mut FunctionRef<'_>) {
+    func.set_internal_linkage();
+    assert!(func.is_internal_linkage());
+    func.clear_noinline();
+    func.set_alwaysinline();
+    assert!(func.has_enum_attribute("alwaysinline"));
+    let _ = func.add_enum_attribute("cold", 0);
+    let _ = func.remove_attribute("cold");
+}
+```
+
+`add_enum_attribute` / `remove_attribute` 只识别 LLVM 已知枚举属性名，未知名称返回 `false` 且不修改 IR；`set_alwaysinline()` 不会自动移除 `noinline`，调用方应先调用 `clear_noinline()`。修改函数属性或 IR 后，Pass 应返回合适的 [`PreservedAnalyses`]。
 
 无 `inkwell` 场景仍可使用 `llvm_pass::ir_utils` 中的 C++ 裸指针辅助函数；这些函数全部是 `unsafe` 的，调用方必须保证 LLVM 对象生命周期与类型正确。
 
@@ -315,7 +351,8 @@ Windows 的 DLL 未解析符号必须在链接期由导入库满足，无法像 
 | `CallGraph( Analysis )` / `GlobalsAA`            | **模块级分析**   | 调用图（仅模块级）与永不失效的全局别名分析（支持从函数级跨层级查询）                 |
 | `InkwellModule` / `as_inkwell` / `with_inkwell`  | **Inkwell 桥接** | 启用 `inkwell` 特性后以 `inkwell` API 安全读写 IR（同时重导出 `llvm_pass::inkwell`） |
 | `PassBuilder`                                    | **注册中心**     | 注册 6 类管线扩展点与 Module/Function 级自定义 pass 名解析                           |
-| `ModulePassManager` / `FunctionPassManager`      | **Pass 容器**    | 向对应层级管线挂载 Pass                                                              |
+| `ModulePassManager` / `FunctionPassManager`      | **Pass 容器**    | 向对应层级管线挂载 Pass；`ModulePassManager` 支持 `add_always_inliner` / `add_global_dce` / `add_verifier` 等原生 Pass |
+| `FunctionRef::set_alwaysinline` 等属性辅助        | **IR 修改辅助**  | 枚举属性增删查、清除 `noinline`、设置 `internal` 链接（不依赖 `inkwell` 特性）       |
 | `PreservedAnalyses` / `OptLevel` / `LtoPhase`    | **值类型**       | 保留集合（`All` / `PreserveCFG` / `None` / `preserve::<A>()`）、优化级别与 LTO 阶段  |
 | `LLVM_VERSION_MAJOR` / `LLVM_PLUGIN_API_VERSION` | **版本信息**     | 当前绑定的 LLVM 主版本号与插件 ABI 版本                                              |
 | `split_parametrized_pass_name`                   | **辅助函数**     | 解析 `name<key=value;...>` 形式的参数化 pass 名                                      |

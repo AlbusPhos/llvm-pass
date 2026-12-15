@@ -184,8 +184,28 @@ impl<'a> ModulePassManager<'a> {
     }
 
     /// 追加原生 LLVM `GlobalDCEPass`。
+    ///
+    /// 清理无引用的 internal 定义；external 定义不会被删除（下游需先 internalize）。
     pub fn add_global_dce(&mut self) {
         ffi::mpm_add_global_dce_pass(self.0.as_mut());
+    }
+
+    /// 追加原生 LLVM `AlwaysInlinerPass`，内联标记 `alwaysinline` 的函数。
+    ///
+    /// 复用 LLVM 原生内联实现，保留调用指令属性（如内联汇编的 `sideeffect`、
+    /// `alignstack`、`inteldialect`）与调试信息；不等价于完整优化内联器。
+    /// LLVM 18–22 仅处理 `alwaysinline` 函数，LLVM 23 原生额外处理 `flatten` 函数。
+    pub fn add_always_inliner(&mut self) {
+        ffi::mpm_add_always_inliner_pass(self.0.as_mut());
+    }
+
+    /// 追加原生 LLVM `VerifierPass`。
+    ///
+    /// 保持 LLVM 默认行为：IR 非法时打印诊断并终止宿主进程（不会转成 Rust panic）。
+    /// 仅建议用于测试或调试管线，会增加编译期校验成本；校验失败的 IR 前提是
+    /// 前置 Pass 已生成非法 IR。
+    pub fn add_verifier(&mut self) {
+        ffi::mpm_add_verifier_pass(self.0.as_mut());
     }
 }
 

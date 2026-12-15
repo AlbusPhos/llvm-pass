@@ -11,6 +11,8 @@
 #include <optional>
 
 #include "llvm/IR/GetElementPtrTypeIterator.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/Transforms/IPO/AlwaysInliner.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/Scalar/ADCE.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
@@ -219,6 +221,14 @@ void mpm_add_global_dce_pass(ModulePassManager &MPM) {
     MPM.addPass(GlobalDCEPass());
 }
 
+void mpm_add_always_inliner_pass(ModulePassManager &MPM) {
+    MPM.addPass(AlwaysInlinerPass());
+}
+
+void mpm_add_verifier_pass(ModulePassManager &MPM) {
+    MPM.addPass(VerifierPass());
+}
+
 void fpm_add_adce_pass(FunctionPassManager &FPM) {
     FPM.addPass(ADCEPass());
 }
@@ -343,6 +353,45 @@ Function *module_next_function(Module &M, Function &F) {
 }
 
 // === C++ 专属 IR 变换与查询实现 ===
+
+static bool lookup_function_attr_kind(rust::Str name, Attribute::AttrKind &kind) {
+    kind = Attribute::getAttrKindFromName(StringRef(name.data(), name.size()));
+    return kind != Attribute::None;
+}
+
+bool ir_add_function_enum_attribute(Function &F, rust::Str name, uint64_t value) {
+    Attribute::AttrKind kind;
+    if (!lookup_function_attr_kind(name, kind)) {
+        return false;
+    }
+    F.addFnAttr(Attribute::get(F.getContext(), kind, value));
+    return true;
+}
+
+bool ir_remove_function_enum_attribute(Function &F, rust::Str name) {
+    Attribute::AttrKind kind;
+    if (!lookup_function_attr_kind(name, kind)) {
+        return false;
+    }
+    F.removeFnAttr(kind);
+    return true;
+}
+
+bool ir_has_function_enum_attribute(const Function &F, rust::Str name) {
+    Attribute::AttrKind kind;
+    if (!lookup_function_attr_kind(name, kind)) {
+        return false;
+    }
+    return F.hasFnAttribute(kind);
+}
+
+void ir_function_set_internal_linkage(Function &F) {
+    F.setLinkage(GlobalValue::InternalLinkage);
+}
+
+bool ir_function_has_internal_linkage(const Function &F) {
+    return F.hasInternalLinkage();
+}
 
 uint32_t ir_change_to_unreachable(Instruction *I) {
     return static_cast<uint32_t>(llvm::changeToUnreachable(I));

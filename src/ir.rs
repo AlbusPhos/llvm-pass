@@ -304,4 +304,49 @@ impl<'a> FunctionRef<'a> {
         let ctx = func.get_type().get_context();
         f(func, ctx)
     }
+
+    /// 为当前函数添加 LLVM 枚举属性（如 `"alwaysinline"`、`"noinline"`）。
+    ///
+    /// 返回 `false` 表示名称不是 LLVM 已知枚举属性（不会修改 IR）。
+    /// 修改属性后 Pass 应返回合适的 [`PreservedAnalyses`]（通常为 [`PreservedAnalyses::None`]）。
+    #[inline]
+    pub fn add_enum_attribute(&mut self, name: &str, value: u64) -> bool {
+        ffi::ir_add_function_enum_attribute(self.func.as_mut(), name, value)
+    }
+
+    /// 移除当前函数的 LLVM 枚举属性；返回 `false` 表示名称不是已知枚举属性。
+    #[inline]
+    pub fn remove_attribute(&mut self, name: &str) -> bool {
+        ffi::ir_remove_function_enum_attribute(self.func.as_mut(), name)
+    }
+
+    /// 查询当前函数是否具有指定 LLVM 枚举属性。
+    #[inline]
+    pub fn has_enum_attribute(&self, name: &str) -> bool {
+        ffi::ir_has_function_enum_attribute(&self.func, name)
+    }
+
+    /// 设置 `alwaysinline` 属性；不会自动移除 `noinline`，冲突时由 LLVM verifier 报错。
+    #[inline]
+    pub fn set_alwaysinline(&mut self) {
+        let _ = self.add_enum_attribute("alwaysinline", 0);
+    }
+
+    /// 清除 `noinline` 属性，便于后续设置 `alwaysinline`。
+    #[inline]
+    pub fn clear_noinline(&mut self) {
+        let _ = self.remove_attribute("noinline");
+    }
+
+    /// 将当前函数设为 `internal` 链接，使后续原生 Pass（如 `GlobalDCEPass`）可以清理它。
+    #[inline]
+    pub fn set_internal_linkage(&mut self) {
+        ffi::ir_function_set_internal_linkage(self.func.as_mut());
+    }
+
+    /// 判断当前函数是否为 `internal` 链接。
+    #[inline]
+    pub fn is_internal_linkage(&self) -> bool {
+        ffi::ir_function_has_internal_linkage(&self.func)
+    }
 }

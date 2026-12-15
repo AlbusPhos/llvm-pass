@@ -469,6 +469,50 @@ fn test_rustc_llvm_plugin_integration() {
 }
 
 #[test]
+fn test_rustc_custom_pipeline_with_native_passes() {
+    // macOS + rustc 1.92（LLVM 21）宿主导出集限制与既有 rustc 集成测试相同。
+    if cfg!(target_os = "macos") && LLVM_VERSION_MAJOR == 21 {
+        eprintln!("Skipping rustc custom pipeline test on macOS/LLVM 21");
+        return;
+    }
+    let Some(toolchain) = resolve_rustc_toolchain() else {
+        eprintln!(
+            "Skipping rustc custom pipeline test for LLVM {LLVM_VERSION_MAJOR}: \
+             no usable toolchain"
+        );
+        return;
+    };
+
+    let plugin = get_plugin_dylib();
+    let rs_file = demo_src("d.rs");
+    let out_dir = env::temp_dir();
+    let output = Command::new("rustc")
+        .arg(format!("+{toolchain}"))
+        .env("RUSTC_BOOTSTRAP", "1")
+        .arg("-Z")
+        .arg(format!("llvm-plugins={}", plugin.display()))
+        .arg("-C")
+        .arg("passes=demo-always-inline-dce")
+        .arg("-C")
+        .arg("opt-level=2")
+        .arg("--emit=llvm-ir")
+        .arg("--out-dir")
+        .arg(&out_dir)
+        .arg(&rs_file)
+        .output()
+        .expect("Failed to execute `rustc`");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "`rustc` with custom native pass pipeline failed:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("[TRACE] EP::PipelineStart"),
+        "plugin was not loaded by rustc:\n{stderr}"
+    );
+}
+
+#[test]
 fn test_native_llvm_passes_can_be_attached() {
     let plugin = get_plugin_dylib();
     let ir_file = demo_src("c.ll");
@@ -539,5 +583,161 @@ fn test_opt_inkwell_ir_inspection_and_mutation() {
         stdout.contains("%inkwell_injected_add = add i32 %y, 999"),
         "Missing injected add instruction in target_func_b:\n{}",
         stdout
+    );
+}
+
+fn run_opt_with_plugin(ir_name: &str, passes: &str, extra_args: &[&str]) -> std::process::Output {
+    let plugin = get_plugin_dylib();
+    let ir_file = demo_src(ir_name);
+    let opt_bin = llvm_tool("opt");
+    let mut command = Command::new(&opt_bin);
+    command
+        .arg(format!("-load-pass-plugin={}", plugin.display()))
+        .arg(format!("-passes={passes}"))
+        .arg("-S");
+    for arg in extra_args {
+        command.arg(arg);
+    }
+    command
+        .arg(&ir_file)
+        .output()
+        .unwrap_or_else(|e| panic!("Failed to execute {:?} for {passes}: {e}", opt_bin))
+}
+
+#[test]
+fn test_native_always_inliner_preserves_inline_asm() {
+    let output = run_opt_with_plugin("native_passes.ll", "demo-always-inline", &[]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` always-inliner pipeline failed:\n{stderr}"
+    );
+
+    assert!(
+        stdout.contains(
+            "call i32 asm sideeffect alignstack inteldialect \"movl $$42, $0\", \"=r,r,~{dirflag},~{fpsr},~{flags}\""
+        ),
+        "inline asm attributes/template not preserved:\n{stdout}"
+    );
+    assert!(!stdout.contains("call i32 @__ollvm_anti_0"));
+    assert!(!stdout.contains("define internal i32 @__ollvm_anti_0"));
+    // 非 alwaysinline / noinline 函数不因 AlwaysInliner 改变调用点。
+    assert!(stdout.contains("call i32 @plain_fn"));
+    assert!(stdout.contains("call i32 @noinline_fn"));
+    // 外部 alwaysinline 函数调用被内联，但定义保留。
+    assert!(stdout.contains("define i32 @__ollvm_ext_0"));
+    assert!(!stdout.contains("call i32 @__ollvm_ext_0"));
+}
+
+#[test]
+fn test_native_always_inliner_global_dce_cleanup() {
+    let output = run_opt_with_plugin("native_passes.ll", "demo-always-inline-dce", &[]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` always-inliner + global-dce failed:\n{stderr}"
+    );
+
+    assert!(!stdout.contains("call i32 @__ollvm_anti_0"));
+    assert!(!stdout.contains("define internal i32 @__ollvm_anti_0"));
+    assert!(!stdout.contains("define internal i32 @__dead_helper"));
+    assert!(stdout.contains("define i32 @__ollvm_ext_0"));
+    assert!(!stdout.contains("call i32 @__ollvm_ext_0"));
+    assert!(stdout.contains("call i32 asm sideeffect alignstack inteldialect"));
+}
+
+#[test]
+fn test_native_pass_order_semantics() {
+    let good = run_opt_with_plugin("order_comdat.ll", "demo-always-inline-dce", &[]);
+    let good_stdout = String::from_utf8_lossy(&good.stdout);
+    let good_stderr = String::from_utf8_lossy(&good.stderr);
+    assert!(
+        good.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` good order failed:\n{good_stderr}"
+    );
+    assert!(!good_stdout.contains("define linkonce_odr i32 @__comdat_tpl"));
+    assert!(!good_stdout.contains("define linkonce_odr i32 @__comdat_other"));
+
+    let bad = run_opt_with_plugin("order_comdat.ll", "demo-dce-always-inline", &[]);
+    let bad_stdout = String::from_utf8_lossy(&bad.stdout);
+    let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        bad.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` reversed order failed:\n{bad_stderr}"
+    );
+    // LLVM 18–23 中 AlwaysInlinerPass 自身会清理普通内部 alwaysinline 函数，
+    // 这里的 comdat 组能体现 GlobalDCE 置于 AlwaysInliner 前后的顺序差异。
+    assert!(bad_stdout.contains("define linkonce_odr i32 @__comdat_tpl"));
+    assert!(bad_stdout.contains("define linkonce_odr i32 @__comdat_other"));
+}
+
+#[test]
+fn test_native_inject_pass_and_function_attrs() {
+    let injected = run_opt_with_plugin("inject.ll", "demo-inject-inline", &[]);
+    let injected_stdout = String::from_utf8_lossy(&injected.stdout);
+    let injected_stderr = String::from_utf8_lossy(&injected.stderr);
+    assert!(
+        injected.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` inject pipeline failed:\n{injected_stderr}"
+    );
+    assert!(!injected_stdout.contains("define i32 @__inject_tpl"));
+    assert!(!injected_stdout.contains("call i32 @__inject_tpl"));
+    assert!(injected_stdout.contains("add i32 %x, 1"));
+
+    let attrs = run_opt_with_plugin("native_passes.ll", "demo-attr-roundtrip", &[]);
+    let attrs_stdout = String::from_utf8_lossy(&attrs.stdout);
+    let attrs_stderr = String::from_utf8_lossy(&attrs.stderr);
+    assert!(
+        attrs.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` attr roundtrip pipeline failed:\n{attrs_stderr}"
+    );
+    assert!(!attrs_stdout.contains("define internal i32 @noinline_fn"));
+    assert!(!attrs_stdout.contains("call i32 @noinline_fn"));
+    assert!(attrs_stdout.contains("add i32 %x, 9"));
+}
+
+#[test]
+fn test_native_verifier_accepts_valid_and_rejects_invalid() {
+    let valid = run_opt_with_plugin("native_passes.ll", "demo-inline-dce-verify", &[]);
+    let valid_stderr = String::from_utf8_lossy(&valid.stderr);
+    assert!(
+        valid.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` verifier rejected valid IR:\n{valid_stderr}"
+    );
+
+    let repeated = run_opt_with_plugin("native_passes.ll", "demo-verify-repeated", &[]);
+    let repeated_stderr = String::from_utf8_lossy(&repeated.stderr);
+    assert!(
+        repeated.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` repeated native pass failed:\n{repeated_stderr}"
+    );
+
+    let combined = run_opt_with_plugin("native_passes.ll", "demo-always-inline,verify", &[]);
+    let combined_stderr = String::from_utf8_lossy(&combined.stderr);
+    assert!(
+        combined.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` plugin + LLVM verify pass failed:\n{combined_stderr}"
+    );
+
+    let invalid = run_opt_with_plugin(
+        "native_passes.ll",
+        "demo-break-attr-verify",
+        &["-disable-verify"],
+    );
+    let invalid_stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        !invalid.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` verifier failed to reject invalid attributes"
+    );
+    assert!(
+        invalid_stderr.contains("Broken module found")
+            || invalid_stderr.contains("noinline and alwaysinline"),
+        "missing LLVM verifier diagnostic:\n{invalid_stderr}"
+    );
+    assert!(
+        !invalid_stderr.contains("[llvm-pass Fatal] Panic caught"),
+        "verifier failure must not be reported as a Rust panic:\n{invalid_stderr}"
     );
 }

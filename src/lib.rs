@@ -195,6 +195,8 @@ pub mod ffi {
 
         fn mpm_add_adce_pass(mpm: Pin<&mut ModulePassManager>);
         fn mpm_add_global_dce_pass(mpm: Pin<&mut ModulePassManager>);
+        fn mpm_add_always_inliner_pass(mpm: Pin<&mut ModulePassManager>);
+        fn mpm_add_verifier_pass(mpm: Pin<&mut ModulePassManager>);
         fn fpm_add_adce_pass(fpm: Pin<&mut FunctionPassManager>);
         fn fpm_add_simplify_cfg_pass(fpm: Pin<&mut FunctionPassManager>);
         fn fpm_add_promote_pass(fpm: Pin<&mut FunctionPassManager>);
@@ -242,6 +244,11 @@ pub mod ffi {
         /// `inst` 及其后的所有指令均被销毁，不得再次访问。
         unsafe fn ir_change_to_unreachable(inst: *mut Instruction) -> u32;
         fn ir_delete_function_body(f: Pin<&mut Function>);
+        fn ir_add_function_enum_attribute(f: Pin<&mut Function>, name: &str, value: u64) -> bool;
+        fn ir_remove_function_enum_attribute(f: Pin<&mut Function>, name: &str) -> bool;
+        fn ir_has_function_enum_attribute(f: &Function, name: &str) -> bool;
+        fn ir_function_set_internal_linkage(f: Pin<&mut Function>);
+        fn ir_function_has_internal_linkage(f: &Function) -> bool;
         /// # Safety
         ///
         /// `gv` 必须是有效的 `llvm::Value*`；非 `GlobalValue` 时为空操作。
