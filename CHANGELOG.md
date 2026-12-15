@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
 ### Added
 
 - 新增原生 LLVM Pass 挂载接口：`ModulePassManager::add_always_inliner()`（`AlwaysInlinerPass`）与 `add_verifier()`（`VerifierPass`），与现有 `add_adce()`、`add_global_dce()` 支持在 `ModulePassManager` 中按调用顺序严格追加与组合。
