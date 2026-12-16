@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-16
+
 ### Fixed
 
 - 修复 rustc 集成测试在目标工具链未安装时触发 rustup 隐式 auto-install、可能并发下载卡死 CI 的问题：测试子进程统一设置 `RUSTUP_AUTO_INSTALL=0` 并增加超时，link-mode CI 任务显式安装匹配的 rustc 工具链。
