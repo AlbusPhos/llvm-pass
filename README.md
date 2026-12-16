@@ -14,7 +14,7 @@
 
 本项目是一个面向 LLVM 18 ~ 23 的 Rust 插件开发框架。它通过 [`cxx`](https://cxx.rs/) 在 Rust 与 LLVM C++ API 之间建立一层窄桥接，使开发者可以用安全的 Rust trait 和闭包编写 Module/Function Pass，并注册到 LLVM `PassBuilder` 的各类扩展点与自定义 `-passes=` 解析流程。库同时产出 `rlib` 与 `cdylib`，既可作为依赖被插件工程引用，也可直接编译为 `opt` / `clang` / `rustc` 可加载的 Pass 插件。
 
-LLVM 版本通过 Cargo 特性选择（`llvm18` ~ `llvm23`），默认启用 `llvm23`。构建脚本会自动查找对应版本的 `llvm-config`（依次尝试 `LLVM_CONFIG_PATH`、`LLVM_SYS_<版本后缀>_PREFIX` 前缀、PATH 中的版本化名称与平台默认路径），也可通过 `LLVM_CONFIG_PATH` 显式指定。此外，可通过可选的 `inkwell` 特性将 `ModuleRef` / `FunctionRef` 无缝转换为 [`inkwell`](https://github.com/TheDan64/inkwell) 的安全 IR 视图。
+LLVM 版本通过 Cargo 特性选择（`llvm18` ~ `llvm23`），默认启用 `llvm23`。构建脚本会自动查找对应版本的 `llvm-config`：优先使用 `LLVM_CONFIG_PATH`（显式指定但版本不符会直接报错），否则依次尝试 `LLVM_SYS_<后缀>_PREFIX/bin/llvm-config`、PATH 中的 `llvm-config-<ver>` 与 `llvm-config`，以及平台默认路径。此外，可通过可选的 `inkwell` 特性将 `ModuleRef` / `FunctionRef` 无缝转换为 [`inkwell`](https://github.com/TheDan64/inkwell) 的安全 IR 视图。
 
 ## 快速开始 (Quick Start)
 
@@ -78,7 +78,7 @@ export_llvm_plugin! {
 
 ### 配合 `inkwell` 操作 IR（可选）
 
-启用 `inkwell` 特性后，无需在 `Cargo.toml` 中额外引入 `inkwell`，即可通过 `with_inkwell` 或 `as_inkwell` 安全地读写 LLVM IR（底层自动使用 `ManuallyDrop` 保护宿主编译器的模块所有权）：
+启用 `inkwell` 特性后，无需在 `Cargo.toml` 中额外引入 `inkwell`，即可通过 `with_inkwell` 或 `as_inkwell` 安全地读写 LLVM IR（`ModuleRef::as_inkwell` 返回的 `InkwellModule` 底层使用 `ManuallyDrop` 保护宿主编译器的模块所有权）：
 
 ```rust
 use llvm_pass::*;
@@ -111,7 +111,8 @@ opt-<ver> -load-pass-plugin=./target/release/libmy_plugin.so \
 clang-<ver> -fpass-plugin=./target/release/libmy_plugin.so \
   -O2 -S -emit-llvm -o input.ll input.c
 # 通过 rustc（nightly）加载；工具链内部 LLVM 版本必须与插件一致
-rustc +nightly-2026-06-15 -Z llvm-plugins=./target/release/libmy_plugin.so \
+# 将 <nightly-date> 替换为使用目标 LLVM 版本的 nightly 日期（可用 rustc -vV 核对）
+rustc +nightly-<nightly-date> -Z llvm-plugins=./target/release/libmy_plugin.so \
   -C opt-level=2 --emit=llvm-ir src.rs
 ```
 
@@ -195,11 +196,11 @@ fn inspect_function(func: &mut FunctionRef<'_>) {
 
 可用的扩展 Trait：
 
-- `AnyValueExt`：把 `BasicValueUse::get_user()` 返回的 `AnyValueEnum` 还原为 `InstructionValue`。
-- `InstructionExt`：操作数分类、switch、内联汇编、`DemoteRegToStack`、`changeToUnreachable` 等。
-- `BasicBlockExt`：`splitBasicBlock`、首个插入点查询。
-- `GlobalValueExt` / `FunctionExt`：清空 Comdat、`dso_local`、删除函数体。
-- `ModuleExt`：获取 DataLayout 对应的指针宽度整数类型。
+- `AnyValueExt`：`as_instruction_value` 把 `BasicValueUse::get_user()` 返回的 `AnyValueEnum` 还原为 `InstructionValue`。
+- `InstructionExt`：操作数分类、switch、内联汇编、`demote_reg_to_stack` / `demote_phi_to_stack`、`change_to_unreachable`、后继操作等。
+- `BasicBlockExt`：`split_at`、`first_insertion_pt`、`first_non_phi_or_dbg_or_alloca`。
+- `GlobalValueExt` / `FunctionExt`：清空 Comdat、`set_dso_local`、删除函数体，`FunctionExt` 还提供 `get_first_use`。
+- `ModuleExt`：`intptr_type` 获取 DataLayout 对应的指针宽度整数类型。
 
 需要直接调用 LLVM C API 时，可通过 `llvm_pass::llvm_sys` 使用与当前版本匹配的 `llvm-sys`：
 
@@ -255,9 +256,9 @@ fn register(pb: &mut PassBuilder) {
 
 原生 Pass 方法与自定义 `add_pass` 都按调用顺序立即追加到同一个管线，不会重排或延迟：
 
-- `add_always_inliner()` 封装 `AlwaysInlinerPass`，只内联符合 LLVM 原生规则的目标（LLVM 18–22 为 `alwaysinline` 函数，LLVM 23 原生还会处理 `flatten` 函数）；它不等价于完整优化内联器。内联复用 LLVM `InlineFunction`，会保留调用指令属性（例如内联汇编的 `sideeffect`、`alignstack`、`inteldialect` 与约束字符串）、返回值类型及调试信息元数据。LLVM 18–23 的 `AlwaysInlinerPass` 还会自行删除已无引用的内部 `alwaysinline` 定义，后续 `add_global_dce()` 用于清理其他死代码。
-- `add_global_dce()` 封装 `GlobalDCEPass`，只清理无引用的 internal/local 定义；external 定义（例如未 internalize 的模板函数）不会被删除，下游需要先将模板函数设为 `internal` 等内部链接性。
-- `add_verifier()` 封装 `VerifierPass`，保持 LLVM 默认行为（`FatalErrors = true`）：IR 非法时打印 LLVM 诊断并以进程级错误终止，不会转成 Rust panic。通常只在测试/调试管线中使用，会增加编译期校验成本；与 `-passes=ad,verify` 中的 LLVM 内建 `verify` 一样可组合。函数同时带有 `alwaysinline` 与 `noinline` 等冲突属性时，verifier 会报告属性不兼容错误。
+- `add_always_inliner()` 封装 `AlwaysInlinerPass`，按 LLVM 原生规则处理目标：LLVM 18–22 内联带 `alwaysinline` 属性的函数；LLVM 23（新增 `flatten` 属性）还会展开带 `flatten` 属性函数体内的调用（`flatten` 作用于调用者，而不是将该函数本身内联到调用点）；它不等价于完整优化内联器。内联复用 LLVM `InlineFunction`，会保留调用指令属性（例如内联汇编的 `sideeffect`、`alignstack`、`inteldialect` 与约束字符串）、返回值类型及调试信息元数据。`AlwaysInlinerPass` 会清理部分已无引用的内部定义，comdat 等场景残留的死定义仍需配合 `add_global_dce()` 清理。
+- `add_global_dce()` 封装 `GlobalDCEPass`，清理不可达的全局值，包括无引用的 internal 定义以及可丢弃链接性定义（如 comdat / linkonce 函数与全局变量）；external 定义（例如未 internalize 的模板函数）不会被自动删除，下游需要先将模板函数设为 `internal` 等内部链接性。
+- `add_verifier()` 封装 `VerifierPass`，保持 LLVM 默认行为（`FatalErrors = true`）：IR 非法时打印 LLVM 诊断并以进程级错误终止，不会转成 Rust panic。通常只在测试/调试管线中使用，用于捕获前置 Pass 生成的非法 IR，会增加编译期校验成本；与 `-passes=ad,verify` 中的 LLVM 内建 `verify` 一样可组合。函数同时带有 `alwaysinline` 与 `noinline` 等冲突属性时，verifier 会报告属性不兼容错误。
 
 `FunctionRef` 提供不依赖 `inkwell` 特性的属性与链接性辅助方法，便于下游在注入模板函数时完成 internalize 与属性设置：
 
@@ -275,7 +276,7 @@ fn prepare_template(func: &mut FunctionRef<'_>) {
 }
 ```
 
-`add_enum_attribute` / `remove_attribute` 只识别 LLVM 已知枚举属性名，未知名称返回 `false` 且不修改 IR；`set_alwaysinline()` 不会自动移除 `noinline`，调用方应先调用 `clear_noinline()`。修改函数属性或 IR 后，Pass 应返回合适的 [`PreservedAnalyses`]。
+`add_enum_attribute` / `remove_attribute` / `has_enum_attribute` 只识别 LLVM 已知枚举属性名：未知名称下 `add_enum_attribute` / `remove_attribute` 返回 `false` 且不修改 IR，`has_enum_attribute` 返回 `false`；`set_alwaysinline()` 不会自动移除 `noinline`，调用方应先调用 `clear_noinline()`。修改函数属性或 IR 后，Pass 应返回合适的 [`PreservedAnalyses`]。
 
 无 `inkwell` 场景仍可使用 `llvm_pass::ir_utils` 中的 C++ 裸指针辅助函数；这些函数全部是 `unsafe` 的，调用方必须保证 LLVM 对象生命周期与类型正确。
 
@@ -290,15 +291,15 @@ fn prepare_template(func: &mut FunctionRef<'_>) {
 | `llvm22`         | 22        | v2                          |
 | `llvm23`（默认） | 23        | v2                          |
 
-每个 `llvmXX` 都有对应的链接模式选择器 `llvmXX-link`（同大版本、同插件 API，区别仅在于是否经 inkwell/llvm-sys 链接 LLVM 库，详见下方链接模式小节）。
+每个 `llvmXX` 都有对应的链接模式选择器 `llvmXX-link`（同大版本、同插件 API；启用 `inkwell` 时区别在于是否经 `inkwell`/`llvm-sys` 链接 LLVM 库，不启用 `inkwell` 时两者对 shim 本身没有区别，详见下方“链接模式”小节）。
 
-- 每次构建必须且只能启用一个版本选择器（`llvmXX` 或 `llvmXX-link`）；同大版本的两种模式不可同时启用，同时启用多个或全部不启用都会得到明确的编译错误。
-- 插件工程与其依赖必须选择相同的 LLVM 版本，否则无法被宿主加载。注意，仅主版本一致并不够：插件须与宿主（`opt` / `clang` / `rustc`）按**相同点版本、同一发行版**构建。不同发行版对 C++ 符号的导出集并不一致（例如 macOS 上 rustc 自带 LLVM 未导出 `CFGAnalyses::SetKey` 数据符号），即使主版本相同也可能在加载期报 `symbol not found`。构建前可用 `llvm-config --version`、`opt --version`、`rustc -vV`（查看 `LLVM version:` 行）三方核对版本一致。
-- 插件入口（`llvmGetPassPluginInfo`）会在加载后调用宿主的 `LLVMGetVersion` 做运行时自检：主版本不一致时打印双方版本并终止进程，次版本不一致时打印警告。该自检只能覆盖“符号恰好能解析”的情形；跨大版本或跨发行版加载时若先出现符号缺失错误，应以构建期三方版本核对为准。
-- LLVM 18 / 19 的模块级扩展点回调不提供 LTO 阶段，此时 `LtoPhase` 恒为 `None`（表示信息不可用）。
-- LLVM 23 起 `OptimizationLevel` 移除了 `Os` / `Oz`：clang 的 `-Os` / `-Oz` 会以 `O2` 加 `optsize` / `minsize` 函数属性的方式传入扩展点回调，因此回调中的 `OptLevel` 不会再出现 `Os` / `Oz`。
+- 每次构建必须且只能启用一个版本选择器（`llvmXX` 或 `llvmXX-link`）；同大版本的两种模式不可同时启用，同时启用多个或全部不启用都会在构建期得到明确错误。
+- 插件工程与其依赖必须选择相同的 LLVM 版本，否则无法被宿主加载。注意，仅主版本一致并不够：插件须与宿主（`opt` / `clang` / `rustc`）按**相同点版本、同一发行版**构建。不同发行版对 C++ 符号的导出集并不一致（例如 macOS 上 rustc 1.92 自带的 LLVM 未导出部分分析 key 符号），即使主版本相同也可能在加载期报 `symbol not found`。构建前可用 `llvm-config --version`、`opt --version`、`rustc -vV`（查看 `LLVM version:` 行）三方核对版本一致。
+- 插件入口（`llvmGetPassPluginInfo`）会在插件加载时调用宿主的 `LLVMGetVersion` 做运行时自检：主版本不一致时打印双方版本并终止进程，次版本不一致时打印警告。该自检只能覆盖“符号恰好能解析”的情形；跨大版本或跨发行版加载时若先出现符号缺失错误，应以构建期三方版本核对为准。
+- LLVM 18 / 19 下带 LTO 阶段参数的回调（早期简化、优化器早期/末尾）不提供该阶段，此时 `LtoPhase` 恒为 `None`（表示信息不可用）；`PipelineStart` 回调在所有版本都只接收优化级别。
+- LLVM 23 起 `OptimizationLevel` 移除了 `Os` / `Oz`：clang 的 `-Os` / `-Oz` 会以 `O2` 加 `optsize` / `minsize` 函数属性的方式传入扩展点回调，因此回调中的 `OptLevel` 不会再出现 `Os` / `Oz`（枚举变体保留用于跨版本 API 兼容）。
 - 可通过 `llvm_pass::LLVM_VERSION_MAJOR` 获取当前绑定的主版本号；`llvm_pass::LLVM_VERSION`、`LLVM_VERSION_MINOR`、`LLVM_VERSION_PATCH` 提供构建期 `llvm-config` 报告的完整版本三元组。
-- 启用可选的 `inkwell` 特性时，所选版本选择器会自动转发至 `inkwell`：宿主模式（`llvmXX`）启用对应的 `no-llvm-linking`（符号由宿主进程提供），链接模式（`llvmXX-link`）启用普通链接（llvm-sys 正常链接），并在根模块重导出 `llvm_pass::inkwell`；请勿在下游额外声明不同 LLVM 版本的 `inkwell` 依赖，以免 Cargo 特性合并后触发冲突。
+- 启用可选的 `inkwell` 特性时，所选版本选择器会自动转发至 `inkwell`：宿主模式（`llvmXX`）启用对应的 `no-llvm-linking`（符号由宿主进程提供），链接模式（`llvmXX-link`）启用普通链接（llvm-sys 正常链接），并在根模块重导出 `llvm_pass::inkwell` 与 `llvm_pass::llvm_sys`；请勿在下游额外声明不同 LLVM 版本的 `inkwell` 依赖，以免 Cargo 特性合并后触发冲突。
 - inkwell 集成默认不启用任何 target init 函数（`LLVMInitialize*`），部分 LLVM 发行版并未构建全部 target，无条件启用会导致链接失败。如确实需要跨 target 的 init API，显式启用 `inkwell-target-all` 特性（该特性隐含 `inkwell`）。若最终二进制仍提示缺失某个 `LLVMInitialize*目标符号`，多半是依赖图中的其它 crate 统一化带入了 `inkwell/target-all`，可用 `cargo tree -f "{p} {f}" -i inkwell --prefix none` 或 `cargo tree -e features -i inkwell --prefix none` 排查来源并在该 crate 侧关闭其默认 features。
 
 ### 链接模式 (Link Modes)
@@ -343,18 +344,18 @@ Windows 的 DLL 未解析符号必须在链接期由导入库满足，无法像 
 
 | 核心入口 / 类型                                  | 角色定位         | 职责说明                                                                             |
 |:-------------------------------------------------|:-----------------|:-------------------------------------------------------------------------------------|
-| `export_llvm_plugin!`                            | **插件入口**     | 生成 `llvmGetPassPluginInfo`，供 `opt` / `clang` 加载                                |
+| `export_llvm_plugin!`                            | **插件入口**     | 生成 `llvmGetPassPluginInfo`，供 `opt` / `clang` / `rustc` 加载                       |
 | `ModulePass` / `FunctionPass`                    | **扩展契约**     | 实现此 trait 定义自定义 Pass，返回的 `PreservedAnalyses` 决定分析失效范围            |
 | `ModuleRef` / `FunctionRef`                      | **IR + AM 视图** | 读取模块/函数名与裸指针，内聚 `ModuleAnalysisManager` / `FunctionAnalysisManager`    |
 | `ModuleRef::analysis` / `cached_analysis`        | **分析入口**     | 惰性计算或读取缓存的模块/函数级分析；`for_each_function` 支持模块内遍历函数          |
-| `DominatorTree( Analysis )` / `LoopInfo`         | **函数级分析**   | 支配树、后支配树、循环信息及其基本块查询（配合 `inkwell` 使用）                      |
+| `DominatorTree( Analysis )` / `LoopInfo`         | **函数级分析**   | 支配树、后支配树、循环信息；基本块查询方法（`dominates` / `loop_depth` 等）需配合 `inkwell` 使用 |
 | `CallGraph( Analysis )` / `GlobalsAA`            | **模块级分析**   | 调用图（仅模块级）与永不失效的全局别名分析（支持从函数级跨层级查询）                 |
-| `InkwellModule` / `as_inkwell` / `with_inkwell`  | **Inkwell 桥接** | 启用 `inkwell` 特性后以 `inkwell` API 安全读写 IR（同时重导出 `llvm_pass::inkwell`） |
+| `InkwellModule` / `as_inkwell` / `with_inkwell`  | **Inkwell 桥接** | 启用 `inkwell` 特性后以 `inkwell` API 安全读写 IR（同时重导出 `llvm_pass::inkwell` 与 `llvm_pass::llvm_sys`） |
 | `PassBuilder`                                    | **注册中心**     | 注册 6 类管线扩展点与 Module/Function 级自定义 pass 名解析                           |
-| `ModulePassManager` / `FunctionPassManager`      | **Pass 容器**    | 向对应层级管线挂载 Pass；`ModulePassManager` 支持 `add_always_inliner` / `add_global_dce` / `add_verifier` 等原生 Pass |
+| `ModulePassManager` / `FunctionPassManager`      | **Pass 容器**    | 挂载 Pass；`ModulePassManager` 支持 `add_adce` / `add_always_inliner` / `add_global_dce` / `add_verifier`，`FunctionPassManager` 支持 `add_adce` / `add_simplify_cfg` / `add_promote` |
 | `FunctionRef::set_alwaysinline` 等属性辅助        | **IR 修改辅助**  | 枚举属性增删查、清除 `noinline`、设置 `internal` 链接（不依赖 `inkwell` 特性）       |
-| `PreservedAnalyses` / `OptLevel` / `LtoPhase`    | **值类型**       | 保留集合（`All` / `PreserveCFG` / `None` / `preserve::<A>()`）、优化级别与 LTO 阶段  |
-| `LLVM_VERSION_MAJOR` / `LLVM_PLUGIN_API_VERSION` | **版本信息**     | 当前绑定的 LLVM 主版本号与插件 ABI 版本                                              |
+| `PreservedAnalyses` / `OptLevel` / `LtoPhase`    | **值类型**       | 保留集合（`All` / `PreserveCFG` / `None` / `preserve::<A>()` / `preserve_function_analyses_proxy()`）、优化级别与 LTO 阶段 |
+| `LLVM_VERSION_MAJOR` / `LLVM_VERSION_MINOR` / `LLVM_VERSION_PATCH` / `LLVM_VERSION` / `LLVM_PLUGIN_API_VERSION` | **版本信息** | 当前绑定的 LLVM 主版本号、完整版本三元组与插件 ABI 版本                              |
 | `split_parametrized_pass_name`                   | **辅助函数**     | 解析 `name<key=value;...>` 形式的参数化 pass 名                                      |
 
 ## 贡献 (Contributing)
@@ -379,7 +380,7 @@ cargo clippy --all-targets --no-default-features --features llvm23-link,inkwell 
 # 使用其他 LLVM 版本时，将 llvm23 与 exclude 列表同步替换。
 cargo hack check --each-feature \
   --exclude-features "default,llvm18,llvm19,llvm20,llvm21,llvm22,llvm18-link,llvm19-link,llvm20-link,llvm21-link,llvm22-link,llvm23-link" \
-  --features llvm23 --all-targets
+  --features llvm23 --all-targets --locked
 # 安装了其他 LLVM 版本时，替换为 llvm18 / llvm19 / llvm20 / llvm21 / llvm22
 ```
 

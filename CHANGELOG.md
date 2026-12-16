@@ -12,6 +12,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修正 `split_parametrized_pass_name` 对参数段内游离 `>` 的处理，使其按文档约定返回 `None`。
+- 修正 README 与 rustdoc 中的描述漂移：澄清 LLVM 23 `flatten` 对调用者的作用范围、`GlobalDCEPass` 的清理范围、`LLVM_VERSION` 构建期解析失败行为、`PreserveCFG` / `CFGAnalyses` 说明以及 `llvm-config` 查找顺序等。
+
 ## [0.4.1] - 2026-12-15
 
 ### Added
@@ -19,6 +24,10 @@
 - 新增原生 LLVM Pass 挂载接口：`ModulePassManager::add_always_inliner()`（`AlwaysInlinerPass`）与 `add_verifier()`（`VerifierPass`），与现有 `add_adce()`、`add_global_dce()` 支持在 `ModulePassManager` 中按调用顺序严格追加与组合。
 - 新增 `FunctionRef` 安全属性/链接性辅助 API：`add_enum_attribute`、`remove_attribute`、`has_enum_attribute`、`set_alwaysinline`、`clear_noinline`、`set_internal_linkage`、`is_internal_linkage`（不依赖 `inkwell` 特性）。
 - 新增原生 Pass 集成测试：AlwaysInliner 保留内联汇编属性、与 GlobalDCE 联动清理、comdat 顺序语义、verifier 合法/非法 IR 行为与属性辅助 API；README 增加组合示例与语义说明。
+
+### Fixed
+
+- 修复并行运行 rustc 集成测试时共用临时输出目录导致的偶发失败。
 
 ## [0.4.0] - 2026-12-13
 
@@ -31,7 +40,7 @@
 - `PreserveCFG` 的实现由 `preserveSet<CFGAnalyses>()` 改为逐个保留 `DominatorTree`、`PostDominatorTree`、`LoopInfo`：避免引用 `CFGAnalyses::SetKey` 这一在部分宿主（如 macOS rustc 自带 LLVM）导出集中不可见的数据符号。对仅检查 CFG set 的分析（如 MemorySSA）会至多触发重算，不影响正确性。
 - [BREAKING] inkwell 集成不再硬编码启用 `target-all`：此前可用的全部 target init API（`LLVMInitialize*`）默认消失，需要时显式启用新增的 `inkwell-target-all` 特性（隐含 `inkwell`）。官方部分发行版未构建全部 target，此前会因缺失符号链接失败。
 - 新增链接模式选择器 `llvm18-link` … `llvm23-link`：启用 inkwell 时转发为普通链接（`inkwell/llvmXX-1`），替代此前焊死的 `no-llvm-linking`，适用于 Windows 等无宿主符号绑定机制的平台与静态内嵌场景。每次构建仍必须恰好启用一个版本选择器，同大版本的宿主/链接模式不可同时启用（构建脚本阶段明确报错）。Linux 静态链接须备齐完整静态组件库（Debian/Ubuntu 需 `libpolly-<ver>-dev`）并自行链接 libffi。
-- `llvm-config` 查找顺序扩展为 `LLVM_CONFIG_PATH` → `LLVM_SYS_<后缀>_PREFIX/bin` → PATH 版本化名称 → 平台默认路径（Windows `%ProgramFiles%\LLVM\bin`、Linux `/usr/lib/llvm-<ver>/bin`、macOS Homebrew），并新增对 `LLVM_SYS_<后缀>_PREFIX` 变更的 rerun 监听。
+- `llvm-config` 查找顺序扩展为 `LLVM_CONFIG_PATH` → `LLVM_SYS_<后缀>_PREFIX/bin` → PATH（`llvm-config-<ver>` / `llvm-config`）→ 平台默认路径（Windows `%ProgramFiles%\LLVM\bin`、Linux `/usr/lib/llvm-<ver>/bin`、macOS Homebrew），并新增对 `LLVM_SYS_<后缀>_PREFIX` 变更的 rerun 监听。
 - 插件 cdylib 的未解析符号参数改按 `CARGO_CFG_TARGET_OS` 判断目标平台（此前用 `#[cfg(target_os)]`，在交叉编译时指宿主而误判）。
 
 ### Fixed
@@ -51,7 +60,7 @@
 - 适配 LLVM 23 的 Pass 插件 API（`LLVM_PLUGIN_API_VERSION` 保持为 v2）。
 - 适配 LLVM 23 移除 `OptimizationLevel::Os` / `Oz`：`-Os` / `-Oz` 现在以 `O2` + `optsize` / `minsize` 属性传入扩展点回调；`OptLevel::Os` / `Oz` 变体保留以兼容旧版本。
 - 适配 LLVM 23 将 `br` opcode 拆分为 `UncondBr` / `CondBr`（`inkwell` 测试按版本选择断言目标）。
-- 补齐 crates.io 元数据：新增 `documentation`、`keywords`、`categories`、发布包 `exclude` 与 docs.rs `rustdoc-args`。
+- 补齐 crates.io 元数据：新增 `documentation`、`keywords`、`categories` 与 docs.rs `rustdoc-args`。
 - README 增加 Crates.io、Docs.rs、Downloads 徽章，并将 MSRV / Type / License 徽章链接改为绝对地址。
 
 ## [0.3.1] - 2026-11-21
@@ -143,7 +152,7 @@
 - 支持 Module / Function 级 `-passes=` 名称解析回调，可注册自定义 pass 名并解析 `name<key=value;...>` 形式的参数化名称。
 - 新增 `split_parametrized_pass_name` 辅助函数，区分无参数、空参数（如 `fla<>`）与非法输入。
 - 提供 `OptLevel`、`LtoPhase`、`PreservedAnalyses` 值类型：优化级别完整映射 O0 ~ Oz，分析保留范围支持 All / PreserveCFG / None。
-- LLVM 20 及以上向扩展点回调传递真实 LTO 阶段；LLVM 18 / 19 统一传入 `LtoPhase::None`，表示该信息不可用。
+- LLVM 20 及以上在带 LTO 阶段参数的回调中传递真实 LTO 阶段；LLVM 18 / 19 统一传入 `LtoPhase::None`，表示该信息不可用（`PipelineStart` 回调在所有版本都只接收优化级别）。
 - 新增 `export_llvm_plugin!` 宏，生成 `llvmGetPassPluginInfo` 入口并自动填充插件名称、版本、插件 API 版本与 PassBuilder 注册回调。
 - 导出 `LLVM_VERSION_MAJOR` 与 `LLVM_PLUGIN_API_VERSION` 常量，并适配 LLVM 22 的 API v2 结构（新增 `pre_code_gen_callback` 字段）。
 - 构建脚本自动查找与所选特性匹配的 `llvm-config-{version}`、Homebrew 常见路径或 `llvm-config`，支持通过 `LLVM_CONFIG_PATH` 显式指定，并在版本不匹配时给出明确错误。

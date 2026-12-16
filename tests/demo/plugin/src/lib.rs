@@ -73,6 +73,9 @@ impl ModulePass for DemoAttrRoundtripPass {
             if func.name() == "noinline_fn" {
                 assert!(func.is_internal_linkage());
                 assert!(func.has_enum_attribute("noinline"));
+                assert!(!func.add_enum_attribute("llvm_pass_unknown_attr", 0));
+                assert!(!func.remove_attribute("llvm_pass_unknown_attr"));
+                assert!(!func.has_enum_attribute("llvm_pass_unknown_attr"));
                 func.clear_noinline();
                 func.set_alwaysinline();
                 assert!(!func.has_enum_attribute("noinline"));

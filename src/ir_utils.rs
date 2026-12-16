@@ -42,9 +42,11 @@ pub unsafe fn reset_function_body(func: *mut c_void) {
 
 /// 设置全局值的 `dso_local` 标志（`GlobalValue::setDSOLocal`）。
 ///
+/// 若 `gv` 不是 `GlobalValue`（或为空指针），本函数为空操作。
+///
 /// # Safety
 ///
-/// `gv` 必须是有效的 `llvm::Value*`。
+/// `gv` 必须是有效的 `llvm::Value*` 或空指针。
 #[inline]
 pub unsafe fn set_dso_local(gv: *mut c_void, dso_local: bool) {
     // SAFETY: 调用方保证指针有效。

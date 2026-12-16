@@ -23,7 +23,7 @@ use crate::ffi;
 /// `inkwell::module::Module` 默认拥有底层 `LLVMModuleRef` 的所有权，在 `Drop` 时会调用
 /// `LLVMDisposeModule` 释放模块。而在 Pass 插件中，模块所有权归属于宿主编译器（如 `opt` / `clang`）。
 /// 本类型通过内部 [`ManuallyDrop`] 屏蔽析构逻辑，并通过 [`Deref`] 暴露
-/// `inkwell::module::Module` 的全部方法，同时防止调用方移动或销毁底层模块。
+/// `inkwell::module::Module` 的全部方法，避免误触发底层模块析构。
 #[cfg(feature = "inkwell")]
 #[cfg_attr(docsrs, doc(cfg(feature = "inkwell")))]
 #[derive(Debug)]
@@ -158,7 +158,7 @@ impl<'a> ModuleRef<'a> {
         // 1. `raw_ptr` 指向有效的 `llvm::Module`，在 LLVM 中与 `LLVMModuleRef` 布局等价。
         // 2. 使用 `ManuallyDrop` 包装，防止 `inkwell::module::Module::drop` 调用 `LLVMDisposeModule`
         //    释放由宿主编译器持有的模块。
-        // 3. 返回值生命周期绑定至 `&self`，保证借用期间独占且不会逃逸出 Pass 执行周期。
+        // 3. 返回值生命周期绑定至 `&self`，保证借用期间有效且不会逃逸出 Pass 执行周期。
         let module = unsafe { inkwell::module::Module::new(raw_ptr.cast()) };
         InkwellModule(ManuallyDrop::new(module))
     }
@@ -314,13 +314,14 @@ impl<'a> FunctionRef<'a> {
         ffi::ir_add_function_enum_attribute(self.func.as_mut(), name, value)
     }
 
-    /// 移除当前函数的 LLVM 枚举属性；返回 `false` 表示名称不是已知枚举属性。
+    /// 移除当前函数的 LLVM 枚举属性；返回 `false` 表示名称不是已知枚举属性
+    ///（不会修改 IR）。
     #[inline]
     pub fn remove_attribute(&mut self, name: &str) -> bool {
         ffi::ir_remove_function_enum_attribute(self.func.as_mut(), name)
     }
 
-    /// 查询当前函数是否具有指定 LLVM 枚举属性。
+    /// 查询当前函数是否具有指定 LLVM 枚举属性；未知属性名返回 `false`。
     #[inline]
     pub fn has_enum_attribute(&self, name: &str) -> bool {
         ffi::ir_has_function_enum_attribute(&self.func, name)

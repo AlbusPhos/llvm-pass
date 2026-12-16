@@ -93,7 +93,7 @@ fn llvm_config_full_version(bin: &PathBuf) -> Option<(u32, u32, u32)> {
 }
 
 /// 查找匹配主版本的 llvm-config：`LLVM_CONFIG_PATH`（不符即报错）→
-/// `LLVM_SYS_<后缀>_PREFIX/bin` → PATH → 平台默认路径。
+/// `LLVM_SYS_<后缀>_PREFIX/bin` → PATH（版本化名称或裸名）→ 平台默认路径。
 fn find_llvm_config(major_ver: u32) -> PathBuf {
     let llvm_sys_env = format!("LLVM_SYS_{}_PREFIX", major_ver * 10 + 1);
     println!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH");

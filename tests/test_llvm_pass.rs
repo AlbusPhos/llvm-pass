@@ -114,6 +114,8 @@ fn test_split_parametrized_pass_name() {
     assert_eq!(split_parametrized_pass_name("<prob=80>"), None);
     assert_eq!(split_parametrized_pass_name("bcf<prob=80"), None);
     assert_eq!(split_parametrized_pass_name("bcf>prob=80"), None);
+    assert_eq!(split_parametrized_pass_name("bcf<prob>80>"), None);
+    assert_eq!(split_parametrized_pass_name("bcf<prob=80>extra>"), None);
 }
 
 #[test]
@@ -640,6 +642,29 @@ fn test_native_always_inliner_preserves_inline_asm() {
     // 外部 alwaysinline 函数调用被内联，但定义保留。
     assert!(stdout.contains("define i32 @__ollvm_ext_0"));
     assert!(!stdout.contains("call i32 @__ollvm_ext_0"));
+}
+
+#[test]
+fn test_native_always_inliner_flatten_semantics() {
+    if LLVM_VERSION_MAJOR < 23 {
+        // `flatten` 属性自 LLVM 23 才引入，旧版 IR 解析器无法识别。
+        return;
+    }
+
+    let output = run_opt_with_plugin("flatten.ll", "demo-always-inline", &[]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "`opt-{LLVM_VERSION_MAJOR}` flatten pipeline failed:\n{stderr}"
+    );
+    assert!(stdout.contains("define i32 @flatten_caller"));
+
+    // LLVM 23 起 AlwaysInlinerPass 会展开 flatten 函数体内的调用。
+    assert!(
+        !stdout.contains("call i32 @callee"),
+        "LLVM 23 AlwaysInliner should flatten calls inside @flatten_caller:\n{stdout}"
+    );
 }
 
 #[test]

@@ -58,8 +58,9 @@ pub const LLVM_VERSION_MAJOR: u32 = 22;
 #[cfg(any(feature = "llvm23", feature = "llvm23-link"))]
 pub const LLVM_VERSION_MAJOR: u32 = 23;
 
-/// 构建期 llvm-config 报告的完整版本（如 "23.1.6"），由 build.rs 注入；
-/// 无法解析时为空，对应 MINOR/PATCH 为 0。
+/// 构建期 `llvm-config --version` 报告的完整版本（如 `"23.1.6"`），由 `build.rs`
+/// 通过 `LLVM_PASS_LLVM_VERSION` 注入；若环境变量缺失则回退为空字符串
+///（此时 MINOR/PATCH 为 0）。构建脚本无法执行或解析 `llvm-config` 时会直接终止构建。
 pub const LLVM_VERSION: &str = match option_env!("LLVM_PASS_LLVM_VERSION") {
     Some(version) => version,
     None => "",
@@ -135,8 +136,9 @@ pub mod ffi {
 
     /// LTO 阶段，映射自 `llvm::ThinOrFullLTOPhase`。
     ///
-    /// 注意：LLVM 18 / 19 的模块级扩展点回调不携带该参数，此时传入的
-    /// 恒为 [`LtoPhase::None`]（表示"信息不可用"，而非"非 LTO"）。
+    /// 注意：带 LTO 阶段参数的回调（早期简化、优化器早期/末尾）在 LLVM 18 / 19
+    /// 不携带该参数，此时传入的恒为 [`LtoPhase::None`]（表示"信息不可用"，
+    /// 而非"非 LTO"）。`PipelineStart` 回调在所有版本都只接收优化级别。
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum LtoPhase {
         /// 非 LTO 编译。

@@ -133,6 +133,9 @@ pub fn split_parametrized_pass_name(full_name: &str) -> Option<(&str, Option<&st
             return None;
         }
         let params = rest.strip_suffix('>')?;
+        if params.contains('>') {
+            return None;
+        }
         Some((base, Some(params)))
     } else {
         if full_name.is_empty() || full_name.contains('>') {
@@ -185,25 +188,32 @@ impl<'a> ModulePassManager<'a> {
 
     /// 追加原生 LLVM `GlobalDCEPass`。
     ///
-    /// 清理无引用的 internal 定义；external 定义不会被删除（下游需先 internalize）。
+    /// 清理不可达的全局值，包括无引用的内部定义以及可丢弃链接性定义
+    ///（如 comdat / linkonce 函数与全局变量）；external 定义不会被自动删除
+    ///（下游需先 internalize 模板函数）。
     pub fn add_global_dce(&mut self) {
         ffi::mpm_add_global_dce_pass(self.0.as_mut());
     }
 
-    /// 追加原生 LLVM `AlwaysInlinerPass`，内联标记 `alwaysinline` 的函数。
+    /// 追加原生 LLVM `AlwaysInlinerPass`，按 LLVM 原生规则内联。
     ///
+    /// LLVM 18–22 内联带 `alwaysinline` 属性的函数；LLVM 23（新增 `flatten` 属性）
+    /// 还会展开带 `flatten` 属性函数体内的调用（`flatten` 作用于调用者，而不是将该
+    /// 函数本身内联到调用点）。
     /// 复用 LLVM 原生内联实现，保留调用指令属性（如内联汇编的 `sideeffect`、
     /// `alignstack`、`inteldialect`）与调试信息；不等价于完整优化内联器。
-    /// LLVM 18–22 仅处理 `alwaysinline` 函数，LLVM 23 原生额外处理 `flatten` 函数。
+    /// 它会清理部分已无引用的内部定义，对残留的死定义可继续配合
+    /// [`Self::add_global_dce`] 清理。
     pub fn add_always_inliner(&mut self) {
         ffi::mpm_add_always_inliner_pass(self.0.as_mut());
     }
 
     /// 追加原生 LLVM `VerifierPass`。
     ///
-    /// 保持 LLVM 默认行为：IR 非法时打印诊断并终止宿主进程（不会转成 Rust panic）。
-    /// 仅建议用于测试或调试管线，会增加编译期校验成本；校验失败的 IR 前提是
-    /// 前置 Pass 已生成非法 IR。
+    /// 保持 LLVM 默认行为（`FatalErrors = true`）：IR 非法时打印 LLVM 诊断并以
+    /// 进程级错误终止，不会转成 Rust panic。通常仅在测试/调试管线中用于捕获前置
+    /// Pass 生成的非法 IR，会增加编译期校验成本；正常 IR 不会失败，且可与 LLVM
+    /// 内建 `verify` Pass 一样组合使用。
     pub fn add_verifier(&mut self) {
         ffi::mpm_add_verifier_pass(self.0.as_mut());
     }
@@ -258,7 +268,8 @@ impl<'a> PassBuilder<'a> {
 
     /// 注册早期简化扩展点回调（`registerPipelineEarlySimplificationEPCallback`）。
     ///
-    /// 回调同时收到优化级别与 LTO 阶段。
+    /// 回调同时收到优化级别与 LTO 阶段；LLVM 18/19 下 LTO 阶段固定为
+    /// [`LtoPhase::None`]（表示信息不可用）。
     pub fn register_pipeline_early_simplification_ep_callback<F>(&mut self, callback: F)
     where
         F: Fn(&mut ModulePassManager<'_>, OptLevel, LtoPhase) + Send + Sync + 'static,
@@ -271,7 +282,8 @@ impl<'a> PassBuilder<'a> {
 
     /// 注册优化器早期扩展点回调（`registerOptimizerEarlyEPCallback`）。
     ///
-    /// 回调同时收到优化级别与 LTO 阶段，常用于在主要优化前插入函数级 Pass。
+    /// 回调同时收到优化级别与 LTO 阶段（LLVM 18/19 下为 [`LtoPhase::None`]），
+    /// 常用于在主要优化前插入 Pass（函数级 Pass 可经 `add_function_pass` 适配）。
     pub fn register_optimizer_early_ep_callback<F>(&mut self, callback: F)
     where
         F: Fn(&mut ModulePassManager<'_>, OptLevel, LtoPhase) + Send + Sync + 'static,
@@ -284,7 +296,8 @@ impl<'a> PassBuilder<'a> {
 
     /// 注册优化器末尾扩展点回调（`registerOptimizerLastEPCallback`）。
     ///
-    /// 回调同时收到优化级别与 LTO 阶段，在所有常规优化之后触发。
+    /// 回调同时收到优化级别与 LTO 阶段（LLVM 18/19 下为 [`LtoPhase::None`]），
+    /// 在所有常规优化之后触发。
     pub fn register_optimizer_last_ep_callback<F>(&mut self, callback: F)
     where
         F: Fn(&mut ModulePassManager<'_>, OptLevel, LtoPhase) + Send + Sync + 'static,

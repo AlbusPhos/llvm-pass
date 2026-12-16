@@ -106,7 +106,10 @@ impl PreservedAnalyses {
 pub trait PreservableAnalysis {
     /// 对应的内部保留位掩码。
     const PRESERVE_BIT: u32;
-    /// 该分析是否属于 `CFGAnalyses` 集合（若为 `true`，则 `PreserveCFG` 会自动涵盖它）。
+    /// 该分析是否属于内置 CFG 分析集合（`DominatorTree`、`PostDominatorTree`、`LoopInfo`）。
+    ///
+    /// 若为 `true`，[`PreservedAnalyses::is_preserved`] 在 `PreserveCFG` 下会将其视为已保留；
+    /// 下游自定义分析还必须同步扩展 C++ shim，才能在 LLVM 侧真正保留分析结果。
     const IS_CFG_ANALYSIS: bool = false;
 }
 

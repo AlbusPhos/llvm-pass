@@ -106,7 +106,8 @@ static llvm::PreservedAnalyses map_preserved_analyses(uint32_t mask) {
     llvm::PreservedAnalyses PA;
     if (mask & PA_CFG) {
         // 不用 preserveSet<CFGAnalyses>()：其 SetKey 数据符号在部分
-        // 宿主未导出，会在加载期失败；逐个保留三项核心分析等价。
+        // 宿主未导出，会在加载期失败；逐个保留三项核心分析，依赖 CFG set
+        // 的其他分析可能被重算，但不影响正确性。
         PA.preserve<DominatorTreeAnalysis>();
         PA.preserve<PostDominatorTreeAnalysis>();
         PA.preserve<LoopAnalysis>();
