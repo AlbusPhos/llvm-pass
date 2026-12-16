@@ -12,6 +12,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # 防止缺失工具链时 rustup 隐式联网安装导致 CI 卡死。
+  RUSTUP_AUTO_INSTALL: "0"
 
 jobs:
   fmt:
@@ -139,7 +141,9 @@ jobs:
       matrix:
         include:
           - llvm: "21"
+            rustc: "1.92"
           - llvm: "23"
+            rustc: "1.100.0"
     steps:
       - uses: actions/checkout@v7
 
@@ -158,6 +162,9 @@ jobs:
         with:
           components: clippy
 
+      - name: Install rustc toolchain for LLVM integration (best effort)
+        run: rustup toolchain install "${{ matrix.rustc }}" --profile minimal || true
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: link-llvm-${{ matrix.llvm }}
@@ -166,6 +173,7 @@ jobs:
         run: |
           echo "LLVM_CONFIG_PATH=/usr/bin/llvm-config-${{ matrix.llvm }}" >> "$GITHUB_ENV"
           echo "LLVM_SYS_$(( ${{ matrix.llvm }} * 10 + 1 ))_PREFIX=/usr/lib/llvm-${{ matrix.llvm }}" >> "$GITHUB_ENV"
+          echo "LLVM_PASS_RUSTC_TOOLCHAIN=${{ matrix.rustc }}" >> "$GITHUB_ENV"
 
       - name: clippy (link mode)
         run: cargo clippy --all-targets --no-default-features --features "llvm${{ matrix.llvm }}-link,inkwell" -- -D warnings

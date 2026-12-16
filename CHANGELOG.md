@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- 修复 rustc 集成测试在目标工具链未安装时触发 rustup 隐式 auto-install、可能并发下载卡死 CI 的问题：测试子进程统一设置 `RUSTUP_AUTO_INSTALL=0` 并增加超时，link-mode CI 任务显式安装匹配的 rustc 工具链。
+- 同步 `tests/demo/plugin/Cargo.lock` 中遗留的 `llvm-sys 231.0.2` 为 `231.0.4`。
 - 修正 `split_parametrized_pass_name` 对参数段内游离 `>` 的处理，使其按文档约定返回 `None`。
 - 修正 README 与 rustdoc 中的描述漂移：澄清 LLVM 23 `flatten` 对调用者的作用范围、`GlobalDCEPass` 的清理范围、`LLVM_VERSION` 构建期解析失败行为、`PreserveCFG` / `CFGAnalyses` 说明以及 `llvm-config` 查找顺序等。
 

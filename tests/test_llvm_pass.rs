@@ -9,9 +9,14 @@ use llvm_pass::{
 };
 use std::collections::HashMap;
 use std::env;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const RUSTC_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const RUSTC_COMPILE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// LLVM 主版本 → 可加载对应插件的 rustc 工具链。
 const RUSTC_TOOLCHAINS: &[(&str, &str)] = &[
@@ -23,6 +28,58 @@ const RUSTC_TOOLCHAINS: &[(&str, &str)] = &[
     ("23", "1.100.0"),
 ];
 
+/// 执行子进程并设置超时，同时禁止 rustup 在工具链缺失时隐式触发网络安装。
+fn run_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+    label: &str,
+) -> std::io::Result<Output> {
+    command
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr.read_to_end(&mut buffer);
+        buffer
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                // 不 join 读取线程：若 rustup/编译器还留有继承管道的子进程，
+                // 读取端可能继续阻塞，导致超时保护本身失效。
+                drop(stdout_reader);
+                drop(stderr_reader);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("{label} timed out after {timeout:?}"),
+                ));
+            }
+            None => std::thread::sleep(Duration::from_millis(25)),
+        }
+    };
+
+    Ok(Output {
+        status,
+        stdout: stdout_reader.join().unwrap_or_default(),
+        stderr: stderr_reader.join().unwrap_or_default(),
+    })
+}
+
 /// 选择并验证当前 LLVM 版本对应的 rustc 工具链。
 ///
 fn resolve_rustc_toolchain() -> Option<String> {
@@ -33,12 +90,19 @@ fn resolve_rustc_toolchain() -> Option<String> {
             .map(|(_, toolchain)| (*toolchain).to_string())
     })?;
 
-    let output = Command::new("rustc")
-        .arg(format!("+{toolchain}"))
-        .arg("-V")
-        .arg("-v")
-        .output()
-        .ok()?;
+    let mut version_cmd = Command::new("rustc");
+    version_cmd.arg(format!("+{toolchain}")).arg("-V").arg("-v");
+    let output = match run_with_timeout(
+        version_cmd,
+        RUSTC_PROBE_TIMEOUT,
+        &format!("rustc toolchain `{toolchain}` version probe"),
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("rustc toolchain `{toolchain}` could not be probed: {error}");
+            return None;
+        }
+    };
 
     if !output.status.success() {
         eprintln!("rustc toolchain `{toolchain}` is not installed");
@@ -54,13 +118,23 @@ fn resolve_rustc_toolchain() -> Option<String> {
         return None;
     }
 
-    let help = Command::new("rustc")
+    let mut help_cmd = Command::new("rustc");
+    help_cmd
         .arg(format!("+{toolchain}"))
         .arg("-Z")
         .arg("help")
-        .env("RUSTC_BOOTSTRAP", "1")
-        .output()
-        .ok()?;
+        .env("RUSTC_BOOTSTRAP", "1");
+    let help = match run_with_timeout(
+        help_cmd,
+        RUSTC_PROBE_TIMEOUT,
+        &format!("rustc toolchain `{toolchain}` -Z help probe"),
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("rustc toolchain `{toolchain}` could not be probed: {error}");
+            return None;
+        }
+    };
     let help_text = format!(
         "{}{}",
         String::from_utf8_lossy(&help.stdout),
@@ -164,6 +238,7 @@ fn get_plugin_dylib() -> &'static Path {
             features.push_str(",inkwell");
         }
         let status = Command::new(env!("CARGO"))
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .arg("build")
             .arg("--manifest-path")
             .arg(plugin_dir.join("Cargo.toml"))
@@ -460,8 +535,8 @@ fn test_rustc_llvm_plugin_integration() {
     let plugin = get_plugin_dylib();
     let rs_file = demo_src("d.rs");
     let out_dir = rustc_out_dir("integration");
-
-    let output = Command::new("rustc")
+    let mut rustc = Command::new("rustc");
+    rustc
         .arg(format!("+{}", toolchain))
         .env("RUSTC_BOOTSTRAP", "1")
         .arg("-Z")
@@ -471,9 +546,13 @@ fn test_rustc_llvm_plugin_integration() {
         .arg("--emit=llvm-ir")
         .arg("--out-dir")
         .arg(&out_dir)
-        .arg(&rs_file)
-        .output()
-        .expect("Failed to execute `rustc`");
+        .arg(&rs_file);
+    let output = run_with_timeout(
+        rustc,
+        RUSTC_COMPILE_TIMEOUT,
+        "rustc LLVM plugin integration compile",
+    )
+    .expect("Failed to execute `rustc`");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -500,7 +579,8 @@ fn test_rustc_custom_pipeline_with_native_passes() {
     let plugin = get_plugin_dylib();
     let rs_file = demo_src("d.rs");
     let out_dir = rustc_out_dir("custom_pipeline");
-    let output = Command::new("rustc")
+    let mut rustc = Command::new("rustc");
+    rustc
         .arg(format!("+{toolchain}"))
         .env("RUSTC_BOOTSTRAP", "1")
         .arg("-Z")
@@ -512,9 +592,13 @@ fn test_rustc_custom_pipeline_with_native_passes() {
         .arg("--emit=llvm-ir")
         .arg("--out-dir")
         .arg(&out_dir)
-        .arg(&rs_file)
-        .output()
-        .expect("Failed to execute `rustc`");
+        .arg(&rs_file);
+    let output = run_with_timeout(
+        rustc,
+        RUSTC_COMPILE_TIMEOUT,
+        "rustc custom pipeline compile",
+    )
+    .expect("Failed to execute `rustc`");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
