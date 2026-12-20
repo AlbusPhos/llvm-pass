@@ -512,7 +512,7 @@ pub use inkwell::llvm_sys;
 
 fn panic_payload_message(payload: &(dyn Any + Send)) -> &str {
     if let Some(s) = payload.downcast_ref::<&str>() {
-        *s
+        s
     } else if let Some(s) = payload.downcast_ref::<String>() {
         s.as_str()
     } else {
