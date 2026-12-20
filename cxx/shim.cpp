@@ -715,10 +715,16 @@ rust::String ir_restore_module(Module &M, rust::Slice<const uint8_t> bytes) {
     std::unique_ptr<Module> Restored = std::move(*Parsed);
 
     M.dropAllReferences();
-    M.getAliasList().clear();
-    M.getIFuncList().clear();
+    while (!M.aliases().empty()) {
+        M.aliases().begin()->eraseFromParent();
+    }
+    while (!M.ifuncs().empty()) {
+        M.ifuncs().begin()->eraseFromParent();
+    }
     M.getFunctionList().clear();
-    M.getGlobalList().clear();
+    while (!M.globals().empty()) {
+        M.globals().begin()->eraseFromParent();
+    }
 
     SmallVector<NamedMDNode *, 16> OldNMDs;
     for (NamedMDNode &NMD : M.named_metadata()) {
@@ -751,12 +757,51 @@ rust::String ir_restore_module(Module &M, rust::Slice<const uint8_t> bytes) {
         rebind_comdat(F);
     }
 
-    M.getGlobalList().splice(M.getGlobalList().end(), Restored->getGlobalList());
+    while (!Restored->globals().empty()) {
+        GlobalVariable *GV = &*Restored->globals().begin();
+        GV->removeFromParent();
+        M.insertGlobalVariable(GV);
+    }
     M.getFunctionList().splice(M.getFunctionList().end(), Restored->getFunctionList());
-    M.getAliasList().splice(M.getAliasList().end(), Restored->getAliasList());
-    M.getIFuncList().splice(M.getIFuncList().end(), Restored->getIFuncList());
+    while (!Restored->aliases().empty()) {
+        GlobalAlias *OldGA = &*Restored->aliases().begin();
+        std::string Name = OldGA->getName().str();
+        OldGA->setName("");
+        GlobalAlias *NewGA = GlobalAlias::create(
+            OldGA->getValueType(),
+            OldGA->getAddressSpace(),
+            OldGA->getLinkage(),
+            Name,
+            OldGA->getAliasee(),
+            &M);
+        NewGA->setVisibility(OldGA->getVisibility());
+        NewGA->setDLLStorageClass(OldGA->getDLLStorageClass());
+        NewGA->setThreadLocalMode(OldGA->getThreadLocalMode());
+        NewGA->setUnnamedAddr(OldGA->getUnnamedAddr());
+        NewGA->setDSOLocal(OldGA->isDSOLocal());
+        OldGA->replaceAllUsesWith(NewGA);
+        OldGA->eraseFromParent();
+    }
+    while (!Restored->ifuncs().empty()) {
+        GlobalIFunc *OldGI = &*Restored->ifuncs().begin();
+        std::string Name = OldGI->getName().str();
+        OldGI->setName("");
+        GlobalIFunc *NewGI = GlobalIFunc::create(
+            OldGI->getValueType(),
+            OldGI->getAddressSpace(),
+            OldGI->getLinkage(),
+            Name,
+            OldGI->getResolver(),
+            &M);
+        NewGI->setVisibility(OldGI->getVisibility());
+        NewGI->setDLLStorageClass(OldGI->getDLLStorageClass());
+        NewGI->setUnnamedAddr(OldGI->getUnnamedAddr());
+        NewGI->setDSOLocal(OldGI->isDSOLocal());
+        OldGI->replaceAllUsesWith(NewGI);
+        OldGI->eraseFromParent();
+    }
 
-    for (const NamedMDNode &SrcNMD : Restored->named_metadata()) {
+    for (NamedMDNode &SrcNMD : Restored->named_metadata()) {
         NamedMDNode *DstNMD = M.getOrInsertNamedMetadata(SrcNMD.getName());
         for (MDNode *Op : SrcNMD.operands()) {
             DstNMD->addOperand(Op);
