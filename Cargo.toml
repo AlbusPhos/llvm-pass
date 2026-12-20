@@ -38,6 +38,9 @@ inkwell = ["dep:inkwell"]
 # 启用 inkwell 全部 target init API（隐含 inkwell）；默认不开，
 # 部分发行版未构建全部 target，无条件启用会链接失败。
 inkwell-target-all = ["inkwell", "inkwell/target-all"]
+# 事务性回滚：在 Pass 执行前拍取 Module/Function 快照，执行期间捕获 Rust panic
+# 与 IR 验证失败，打印警告并回滚 IR、返回 PreservedAnalyses::None。
+transactional = []
 
 [dependencies]
 cxx = "1.0"
