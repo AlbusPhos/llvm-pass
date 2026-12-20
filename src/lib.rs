@@ -602,7 +602,10 @@ impl BoxedModulePass {
         {
             let snap = ffi::ir_snapshot_module(&m);
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut module_ref = ModuleRef { module: m.as_mut(), mam };
+                let mut module_ref = ModuleRef {
+                    module: m.as_mut(),
+                    mam,
+                };
                 self.0.run(&mut module_ref).0
             }));
             match result {
@@ -629,7 +632,10 @@ impl BoxedModulePass {
         #[cfg(not(feature = "transactional"))]
         {
             match catch_unwind(AssertUnwindSafe(|| {
-                let mut module_ref = ModuleRef { module: m.as_mut(), mam };
+                let mut module_ref = ModuleRef {
+                    module: m.as_mut(),
+                    mam,
+                };
                 self.0.run(&mut module_ref).0
             })) {
                 Ok(mask) => mask,
@@ -656,7 +662,10 @@ impl BoxedFunctionPass {
         {
             let snap = ffi::ir_snapshot_function(&f);
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut func_ref = FunctionRef { func: f.as_mut(), fam };
+                let mut func_ref = FunctionRef {
+                    func: f.as_mut(),
+                    fam,
+                };
                 self.0.run(&mut func_ref).0
             }));
             match result {
@@ -699,7 +708,10 @@ impl BoxedFunctionPass {
         #[cfg(not(feature = "transactional"))]
         {
             match catch_unwind(AssertUnwindSafe(|| {
-                let mut func_ref = FunctionRef { func: f.as_mut(), fam };
+                let mut func_ref = FunctionRef {
+                    func: f.as_mut(),
+                    fam,
+                };
                 self.0.run(&mut func_ref).0
             })) {
                 Ok(mask) => mask,

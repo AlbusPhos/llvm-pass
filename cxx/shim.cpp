@@ -655,16 +655,20 @@ bool li_is_loop_header(const LoopInfo &LI, const BasicBlock *BB) {
 
 // === 事务性快照、验证与回滚辅助 ===
 
-struct FunctionSnapshot {
+struct FunctionSnapshot::Impl {
     std::unique_ptr<Module> owner;
     Function *backup = nullptr;
 
-    ~FunctionSnapshot() {
+    ~Impl() {
         if (backup) {
             backup->dropAllReferences();
         }
     }
 };
+
+FunctionSnapshot::~FunctionSnapshot() {
+    delete impl;
+}
 
 rust::String ir_verify_module(const Module &M) {
     std::string Err;
@@ -778,17 +782,17 @@ std::unique_ptr<FunctionSnapshot> ir_snapshot_function(const Function &F) {
     if (!Parent) {
         return nullptr;
     }
-    auto Snap = std::make_unique<FunctionSnapshot>();
-    Snap->owner = std::make_unique<Module>("__llvm_pass_fn_snap", F.getContext());
-    Snap->owner->setDataLayout(Parent->getDataLayout());
-    Snap->owner->setTargetTriple(Parent->getTargetTriple());
+    auto Impl = std::make_unique<FunctionSnapshot::Impl>();
+    Impl->owner = std::make_unique<Module>("__llvm_pass_fn_snap", F.getContext());
+    Impl->owner->setDataLayout(Parent->getDataLayout());
+    Impl->owner->setTargetTriple(Parent->getTargetTriple());
 
     Function *Backup = Function::Create(
         F.getFunctionType(),
         F.getLinkage(),
         F.getAddressSpace(),
         F.getName(),
-        Snap->owner.get());
+        Impl->owner.get());
     ValueToValueMapTy VMap;
     auto DestArg = Backup->arg_begin();
     for (const Argument &SrcArg : F.args()) {
@@ -798,30 +802,31 @@ std::unique_ptr<FunctionSnapshot> ir_snapshot_function(const Function &F) {
     }
     SmallVector<ReturnInst *, 8> Returns;
     CloneFunctionInto(Backup, &F, VMap, CloneFunctionChangeType::LocalChangesOnly, Returns);
-    Snap->backup = Backup;
-    return Snap;
+    Impl->backup = Backup;
+    return std::make_unique<FunctionSnapshot>(Impl.release());
 }
 
 rust::String ir_restore_function(Function &F, const FunctionSnapshot &snap) {
-    if (!snap.backup) {
+    if (!snap.impl || !snap.impl->backup) {
         return rust::String("missing function snapshot");
     }
+    Function *Backup = snap.impl->backup;
     F.deleteBody();
-    F.setAttributes(snap.backup->getAttributes());
-    F.setCallingConv(snap.backup->getCallingConv());
-    F.setAlignment(snap.backup->getAlign());
-    F.setSection(snap.backup->getSection());
-    F.setPersonalityFn(snap.backup->hasPersonalityFn() ? snap.backup->getPersonalityFn() : nullptr);
+    F.setAttributes(Backup->getAttributes());
+    F.setCallingConv(Backup->getCallingConv());
+    F.setAlignment(Backup->getAlign());
+    F.setSection(Backup->getSection());
+    F.setPersonalityFn(Backup->hasPersonalityFn() ? Backup->getPersonalityFn() : nullptr);
 
     ValueToValueMapTy VMap;
     auto DestArg = F.arg_begin();
-    for (const Argument &SrcArg : snap.backup->args()) {
+    for (const Argument &SrcArg : Backup->args()) {
         DestArg->setName(SrcArg.getName());
         VMap[&SrcArg] = &*DestArg;
         ++DestArg;
     }
     SmallVector<ReturnInst *, 8> Returns;
-    CloneFunctionInto(&F, snap.backup, VMap, CloneFunctionChangeType::LocalChangesOnly, Returns);
+    CloneFunctionInto(&F, Backup, VMap, CloneFunctionChangeType::LocalChangesOnly, Returns);
     return rust::String();
 }
 
