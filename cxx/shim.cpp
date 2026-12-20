@@ -11,7 +11,14 @@
 #include <optional>
 
 #include "llvm/IR/GetElementPtrTypeIterator.h"
+#include "llvm/Bitcode/BitcodeReader.h"
+#include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/Scalar/ADCE.h"
@@ -644,6 +651,178 @@ uint32_t li_get_loop_depth(const LoopInfo &LI, const BasicBlock *BB) {
 
 bool li_is_loop_header(const LoopInfo &LI, const BasicBlock *BB) {
     return LI.isLoopHeader(BB);
+}
+
+// === 事务性快照、验证与回滚辅助 ===
+
+struct FunctionSnapshot {
+    std::unique_ptr<Module> owner;
+    Function *backup = nullptr;
+
+    ~FunctionSnapshot() {
+        if (backup) {
+            backup->dropAllReferences();
+        }
+    }
+};
+
+rust::String ir_verify_module(const Module &M) {
+    std::string Err;
+    raw_string_ostream OS(Err);
+    if (verifyModule(M, &OS)) {
+        OS.flush();
+        return rust::String(Err);
+    }
+    return rust::String();
+}
+
+rust::String ir_verify_function(const Function &F) {
+    std::string Err;
+    raw_string_ostream OS(Err);
+    if (verifyFunction(F, &OS)) {
+        OS.flush();
+        return rust::String(Err);
+    }
+    return rust::String();
+}
+
+rust::Vec<uint8_t> ir_snapshot_module(const Module &M) {
+    SmallVector<char, 0> Buf;
+    raw_svector_ostream OS(Buf);
+    WriteBitcodeToFile(M, OS);
+    rust::Vec<uint8_t> Out;
+    Out.reserve(Buf.size());
+    for (char Ch : Buf) {
+        Out.push_back(static_cast<uint8_t>(Ch));
+    }
+    return Out;
+}
+
+rust::String ir_restore_module(Module &M, rust::Slice<const uint8_t> bytes) {
+    if (bytes.empty()) {
+        return rust::String("empty module snapshot");
+    }
+    StringRef Buf(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    MemoryBufferRef MemBuf(Buf, M.getModuleIdentifier());
+    Expected<std::unique_ptr<Module>> Parsed = parseBitcodeFile(MemBuf, M.getContext());
+    if (!Parsed) {
+        return rust::String(toString(Parsed.takeError()));
+    }
+    std::unique_ptr<Module> Restored = std::move(*Parsed);
+
+    M.dropAllReferences();
+    M.getAliasList().clear();
+    M.getIFuncList().clear();
+    M.getFunctionList().clear();
+    M.getGlobalList().clear();
+
+    SmallVector<NamedMDNode *, 16> OldNMDs;
+    for (NamedMDNode &NMD : M.named_metadata()) {
+        OldNMDs.push_back(&NMD);
+    }
+    for (NamedMDNode *NMD : OldNMDs) {
+        M.eraseNamedMetadata(NMD);
+    }
+    M.getComdatSymbolTable().clear();
+
+    M.setSourceFileName(Restored->getSourceFileName());
+    M.setDataLayout(Restored->getDataLayout());
+    M.setTargetTriple(Restored->getTargetTriple());
+    M.setModuleInlineAsm(Restored->getModuleInlineAsm());
+
+    // 先重建 Comdat 表并将恢复出的 GlobalObject 重新绑定到 M 的 Comdat 实例。
+    for (const auto &Entry : Restored->getComdatSymbolTable()) {
+        Comdat *Dst = M.getOrInsertComdat(Entry.first());
+        Dst->setSelectionKind(Entry.second.getSelectionKind());
+    }
+    auto rebind_comdat = [&M](GlobalObject &GO) {
+        if (Comdat *OldC = GO.getComdat()) {
+            GO.setComdat(M.getOrInsertComdat(OldC->getName()));
+        }
+    };
+    for (GlobalVariable &GV : Restored->globals()) {
+        rebind_comdat(GV);
+    }
+    for (Function &F : Restored->functions()) {
+        rebind_comdat(F);
+    }
+
+    M.getGlobalList().splice(M.getGlobalList().end(), Restored->getGlobalList());
+    M.getFunctionList().splice(M.getFunctionList().end(), Restored->getFunctionList());
+    M.getAliasList().splice(M.getAliasList().end(), Restored->getAliasList());
+    M.getIFuncList().splice(M.getIFuncList().end(), Restored->getIFuncList());
+
+    for (const NamedMDNode &SrcNMD : Restored->named_metadata()) {
+        NamedMDNode *DstNMD = M.getOrInsertNamedMetadata(SrcNMD.getName());
+        for (MDNode *Op : SrcNMD.operands()) {
+            DstNMD->addOperand(Op);
+        }
+    }
+    SmallVector<NamedMDNode *, 16> RestoredNMDs;
+    for (NamedMDNode &NMD : Restored->named_metadata()) {
+        RestoredNMDs.push_back(&NMD);
+    }
+    for (NamedMDNode *NMD : RestoredNMDs) {
+        Restored->eraseNamedMetadata(NMD);
+    }
+    Restored->getComdatSymbolTable().clear();
+
+    return rust::String();
+}
+
+std::unique_ptr<FunctionSnapshot> ir_snapshot_function(const Function &F) {
+    if (F.isDeclaration()) {
+        return nullptr;
+    }
+    const Module *Parent = F.getParent();
+    if (!Parent) {
+        return nullptr;
+    }
+    auto Snap = std::make_unique<FunctionSnapshot>();
+    Snap->owner = std::make_unique<Module>("__llvm_pass_fn_snap", F.getContext());
+    Snap->owner->setDataLayout(Parent->getDataLayout());
+    Snap->owner->setTargetTriple(Parent->getTargetTriple());
+
+    Function *Backup = Function::Create(
+        F.getFunctionType(),
+        F.getLinkage(),
+        F.getAddressSpace(),
+        F.getName(),
+        Snap->owner.get());
+    ValueToValueMapTy VMap;
+    auto DestArg = Backup->arg_begin();
+    for (const Argument &SrcArg : F.args()) {
+        DestArg->setName(SrcArg.getName());
+        VMap[&SrcArg] = &*DestArg;
+        ++DestArg;
+    }
+    SmallVector<ReturnInst *, 8> Returns;
+    CloneFunctionInto(Backup, &F, VMap, CloneFunctionChangeType::LocalChangesOnly, Returns);
+    Snap->backup = Backup;
+    return Snap;
+}
+
+rust::String ir_restore_function(Function &F, const FunctionSnapshot &snap) {
+    if (!snap.backup) {
+        return rust::String("missing function snapshot");
+    }
+    F.deleteBody();
+    F.setAttributes(snap.backup->getAttributes());
+    F.setCallingConv(snap.backup->getCallingConv());
+    F.setAlignment(snap.backup->getAlign());
+    F.setSection(snap.backup->getSection());
+    F.setPersonalityFn(snap.backup->hasPersonalityFn() ? snap.backup->getPersonalityFn() : nullptr);
+
+    ValueToValueMapTy VMap;
+    auto DestArg = F.arg_begin();
+    for (const Argument &SrcArg : snap.backup->args()) {
+        DestArg->setName(SrcArg.getName());
+        VMap[&SrcArg] = &*DestArg;
+        ++DestArg;
+    }
+    SmallVector<ReturnInst *, 8> Returns;
+    CloneFunctionInto(&F, snap.backup, VMap, CloneFunctionChangeType::LocalChangesOnly, Returns);
+    return rust::String();
 }
 
 } // namespace llvm_pass

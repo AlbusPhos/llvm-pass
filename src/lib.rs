@@ -322,6 +322,15 @@ pub mod ffi {
         /// `inst` 必须是有效的 `llvm::Instruction*`；非 `switch` 返回空指针。
         unsafe fn ir_switch_case_value(inst: *mut Instruction, idx: u32) -> *mut Value;
 
+        // Transactional snapshot, verification, and rollback helpers
+        type FunctionSnapshot;
+        fn ir_verify_module(m: &Module) -> String;
+        fn ir_verify_function(f: &Function) -> String;
+        fn ir_snapshot_module(m: &Module) -> Vec<u8>;
+        fn ir_restore_module(m: Pin<&mut Module>, bytes: &[u8]) -> String;
+        fn ir_snapshot_function(f: &Function) -> UniquePtr<FunctionSnapshot>;
+        fn ir_restore_function(f: Pin<&mut Function>, snap: &FunctionSnapshot) -> String;
+
         // ModuleAnalysisManager
         fn mam_get_call_graph<'a>(mam: &'a ModuleAnalysisManager, m: &Module) -> &'a CallGraph;
         fn mam_get_cached_call_graph(mam: &ModuleAnalysisManager, m: &Module) -> *const CallGraph;
@@ -501,21 +510,75 @@ pub use inkwell;
 #[cfg_attr(docsrs, doc(cfg(feature = "inkwell")))]
 pub use inkwell::llvm_sys;
 
-#[cold]
-#[inline(never)]
-fn handle_ffi_panic(context: &str, payload: Box<dyn Any + Send>) -> ! {
-    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+fn panic_payload_message(payload: &(dyn Any + Send)) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() {
         *s
     } else if let Some(s) = payload.downcast_ref::<String>() {
         s.as_str()
     } else {
         "<non-string panic payload>"
-    };
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn handle_ffi_panic(context: &str, payload: Box<dyn Any + Send>) -> ! {
+    let msg = panic_payload_message(&*payload);
     eprintln!(
         "[llvm-pass Fatal] Panic caught across FFI boundary in `{}`: {}\nAborting safely.",
         context, msg
     );
     std::process::abort();
+}
+
+#[cfg(feature = "transactional")]
+#[cold]
+#[inline(never)]
+fn rollback_module(
+    module: Pin<&mut ffi::Module>,
+    snap: &[u8],
+    pass_name: &str,
+    reason: &str,
+    detail: &str,
+) -> u32 {
+    eprintln!(
+        "[llvm-pass Warning] {} in ModulePass `{}`: {}\nRolling back module IR.",
+        reason, pass_name, detail
+    );
+    let err = ffi::ir_restore_module(module, snap);
+    if !err.is_empty() {
+        eprintln!(
+            "[llvm-pass Fatal] Failed to roll back module IR after `{}`: {}\nAborting safely.",
+            pass_name, err
+        );
+        std::process::abort();
+    }
+    PreservedAnalyses::None.0
+}
+
+#[cfg(feature = "transactional")]
+#[cold]
+#[inline(never)]
+fn rollback_function(
+    func: Pin<&mut ffi::Function>,
+    snap: &ffi::FunctionSnapshot,
+    pass_name: &str,
+    reason: &str,
+    detail: &str,
+) -> u32 {
+    eprintln!(
+        "[llvm-pass Warning] {} in FunctionPass `{}`: {}\nRolling back function IR.",
+        reason, pass_name, detail
+    );
+    let err = ffi::ir_restore_function(func, snap);
+    if !err.is_empty() {
+        eprintln!(
+            "[llvm-pass Fatal] Failed to roll back function IR after `{}`: {}\nAborting safely.",
+            pass_name, err
+        );
+        std::process::abort();
+    }
+    PreservedAnalyses::None.0
 }
 
 #[inline]
@@ -530,13 +593,48 @@ fn abort_on_panic<R>(context: &str, f: impl FnOnce() -> R) -> R {
 pub struct BoxedModulePass(pub(crate) Box<dyn ModulePass>);
 
 impl BoxedModulePass {
-    fn run(&mut self, m: Pin<&mut ffi::Module>, mam: Pin<&mut ffi::ModuleAnalysisManager>) -> u32 {
-        match catch_unwind(AssertUnwindSafe(|| {
-            let mut module_ref = ModuleRef { module: m, mam };
-            self.0.run(&mut module_ref).0
-        })) {
-            Ok(mask) => mask,
-            Err(payload) => handle_ffi_panic(self.0.name(), payload),
+    fn run(
+        &mut self,
+        mut m: Pin<&mut ffi::Module>,
+        mam: Pin<&mut ffi::ModuleAnalysisManager>,
+    ) -> u32 {
+        #[cfg(feature = "transactional")]
+        {
+            let snap = ffi::ir_snapshot_module(&m);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut module_ref = ModuleRef { module: m.as_mut(), mam };
+                self.0.run(&mut module_ref).0
+            }));
+            match result {
+                Ok(mask) => {
+                    let verify_err = ffi::ir_verify_module(&m);
+                    if verify_err.is_empty() {
+                        mask
+                    } else {
+                        rollback_module(
+                            m,
+                            &snap,
+                            self.0.name(),
+                            "IR verification failed",
+                            &verify_err,
+                        )
+                    }
+                }
+                Err(payload) => {
+                    let msg = panic_payload_message(&*payload);
+                    rollback_module(m, &snap, self.0.name(), "Panic caught", msg)
+                }
+            }
+        }
+        #[cfg(not(feature = "transactional"))]
+        {
+            match catch_unwind(AssertUnwindSafe(|| {
+                let mut module_ref = ModuleRef { module: m.as_mut(), mam };
+                self.0.run(&mut module_ref).0
+            })) {
+                Ok(mask) => mask,
+                Err(payload) => handle_ffi_panic(self.0.name(), payload),
+            }
         }
     }
 
@@ -551,15 +649,62 @@ pub struct BoxedFunctionPass(pub(crate) Box<dyn FunctionPass>);
 impl BoxedFunctionPass {
     fn run(
         &mut self,
-        f: Pin<&mut ffi::Function>,
+        mut f: Pin<&mut ffi::Function>,
         fam: Pin<&mut ffi::FunctionAnalysisManager>,
     ) -> u32 {
-        match catch_unwind(AssertUnwindSafe(|| {
-            let mut func_ref = FunctionRef { func: f, fam };
-            self.0.run(&mut func_ref).0
-        })) {
-            Ok(mask) => mask,
-            Err(payload) => handle_ffi_panic(self.0.name(), payload),
+        #[cfg(feature = "transactional")]
+        {
+            let snap = ffi::ir_snapshot_function(&f);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut func_ref = FunctionRef { func: f.as_mut(), fam };
+                self.0.run(&mut func_ref).0
+            }));
+            match result {
+                Ok(mask) => {
+                    let verify_err = ffi::ir_verify_function(&f);
+                    if verify_err.is_empty() {
+                        mask
+                    } else if let Some(snap_ref) = snap.as_ref() {
+                        rollback_function(
+                            f,
+                            snap_ref,
+                            self.0.name(),
+                            "IR verification failed",
+                            &verify_err,
+                        )
+                    } else {
+                        eprintln!(
+                            "[llvm-pass Warning] IR verification failed in FunctionPass `{}` (no snapshot available): {}",
+                            self.0.name(),
+                            verify_err
+                        );
+                        PreservedAnalyses::None.0
+                    }
+                }
+                Err(payload) => {
+                    let msg = panic_payload_message(&*payload);
+                    if let Some(snap_ref) = snap.as_ref() {
+                        rollback_function(f, snap_ref, self.0.name(), "Panic caught", msg)
+                    } else {
+                        eprintln!(
+                            "[llvm-pass Warning] Panic caught in FunctionPass `{}` (no snapshot available): {}",
+                            self.0.name(),
+                            msg
+                        );
+                        PreservedAnalyses::None.0
+                    }
+                }
+            }
+        }
+        #[cfg(not(feature = "transactional"))]
+        {
+            match catch_unwind(AssertUnwindSafe(|| {
+                let mut func_ref = FunctionRef { func: f.as_mut(), fam };
+                self.0.run(&mut func_ref).0
+            })) {
+                Ok(mask) => mask,
+                Err(payload) => handle_ffi_panic(self.0.name(), payload),
+            }
         }
     }
 

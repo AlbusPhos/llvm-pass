@@ -158,4 +158,13 @@ size_t li_top_level_loops_count(const llvm::LoopInfo &LI);
 uint32_t li_get_loop_depth(const llvm::LoopInfo &LI, const llvm::BasicBlock *BB);
 bool li_is_loop_header(const llvm::LoopInfo &LI, const llvm::BasicBlock *BB);
 
+// === 事务性快照、验证与回滚辅助 ===
+struct FunctionSnapshot;
+rust::String ir_verify_module(const llvm::Module &M);
+rust::String ir_verify_function(const llvm::Function &F);
+rust::Vec<uint8_t> ir_snapshot_module(const llvm::Module &M);
+rust::String ir_restore_module(llvm::Module &M, rust::Slice<const uint8_t> bytes);
+std::unique_ptr<FunctionSnapshot> ir_snapshot_function(const llvm::Function &F);
+rust::String ir_restore_function(llvm::Function &F, const FunctionSnapshot &snap);
+
 } // namespace llvm_pass
